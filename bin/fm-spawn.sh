@@ -5676,6 +5676,121 @@ spawn_send_text_line() { # <target> <text>
   hc) fm_backend_hc_send_text_line "$1" "$text" "$W" ;;
   esac
 }
+# A brand-new tmux window's shell is NOT ready to receive keystrokes the moment
+# the window exists. On a host whose login shell does slow work before drawing
+# its first prompt (a login-shell wrapper, a heavy rc file, a synchronous
+# registration call), tmux writes the line into the pty while the shell is still
+# starting and the startup path discards it. Verified live on such a host: the
+# typed `treehouse get` never reached the shell, the pane sat at a bare prompt,
+# and the isolation wait below then spent its whole 60s window reporting "the
+# pane reported the project itself" - a readiness failure wearing a
+# misconfiguration's error message. spawn_pane_shell_ready is the readiness
+# gate, and the landing check with a C-u retry in spawn_send_setup_line is the
+# proof, so a discarded first line can never masquerade as a broken worktree
+# pool. Neither helper is a no-op for other backends: they create their pane
+# through their own session provider, which already blocks until it is usable.
+spawn_pane_shell_ready() { # <target> [timeout-seconds]
+  local target=$1 deadline=$((SECONDS + ${2:-30})) cmd pane
+  case "$BACKEND" in tmux) ;; *) return 0 ;; esac
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    cmd=$(tmux display-message -p -t "$target" '#{pane_current_command}' 2>/dev/null || true)
+    case "${cmd##*/}" in
+    bash | zsh | sh | dash | ash | ksh | mksh | fish | tcsh | csh)
+      pane=$(tmux capture-pane -p -t "$target" 2>/dev/null || true)
+      [ -z "${pane//[[:space:]]/}" ] || return 0
+      ;;
+    esac
+    sleep 0.5
+  done
+  return 1
+}
+# True when tmux answers a real pane id for <target>. This is the one fact that
+# separates a live pane (where readiness and landing are observable, and where a
+# discarded line is a real launch failure) from a test harness or an unwired
+# backend whose stub answers nothing: there the helpers below must keep the
+# plain send-and-hope behaviour so a stubbed spawn is not failed by an
+# unobservable pane.
+spawn_pane_live() { # <target>
+  local id
+  case "$BACKEND" in tmux) ;; *) return 1 ;; esac
+  id=$(tmux display-message -p -t "$1" '#{pane_id}' 2>/dev/null) || return 1
+  case "$id" in '%'*) return 0 ;; esac
+  return 1
+}
+# Type one setup line into a pane and prove it landed, waiting for shell
+# readiness first. A line that never appears in the pane is treated as discarded
+# rather than slow, and retried after Ctrl-U so a partial echo cannot reach the
+# shell as a stray command.
+spawn_send_setup_line() { # <target> <text>
+  local target=$1 text=$2 probe try deadline pane
+  case "$BACKEND" in
+  tmux) ;;
+  *)
+    spawn_send_text_line "$target" "$text"
+    return 0
+    ;;
+  esac
+  spawn_pane_live "$target" || {
+    spawn_send_text_line "$target" "$text"
+    return 0
+  }
+  spawn_pane_shell_ready "$target" 30 || true
+  probe=${text#"$SPAWN_SHELL_PREFIX"}
+  probe=${probe%% *}
+  for try in 1 2 3; do
+    spawn_send_text_line "$target" "$text"
+    deadline=$((SECONDS + 5))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      pane=$(tmux capture-pane -p -t "$target" 2>/dev/null || true)
+      case "$pane" in *"$probe"*) return 0 ;; esac
+      sleep 0.5
+    done
+    tmux send-keys -t "$target" C-u 2>/dev/null || true
+  done
+  return 1
+}
+
+# Type the staged launch line into a pane shell and prove it landed. The line is
+# short by design (it sources a staged file), so the only thing that can go wrong
+# is the pane not being ready for it: typing while the worktree-acquisition
+# process still owns the terminal loses the keystrokes, and the launch then never
+# runs while the pane sits at a bare prompt. <probe> is the staged file's
+# basename, which is unique per spawn, so its appearance in the pane is positive
+# proof the line reached the shell. A line that never shows up is cleared with
+# Ctrl-U and retyped rather than reported as a launcher failure.
+spawn_send_launch_line() { # <target> <text> <probe>
+  local target=$1 text=$2 probe=$3 try deadline pane
+  case "$BACKEND" in
+  tmux) ;;
+  *)
+    spawn_send_literal "$target" "$text" || return 1
+    sleep 0.3
+    spawn_send_key "$target" Enter
+    return
+    ;;
+  esac
+  spawn_pane_live "$target" || {
+    spawn_send_literal "$target" "$text" || return 1
+    sleep 0.3
+    spawn_send_key "$target" Enter
+    return
+  }
+  spawn_pane_shell_ready "$target" 60 || true
+  for try in 1 2 3; do
+    spawn_send_literal "$target" "$text" || return 1
+    sleep 0.3
+    spawn_send_key "$target" Enter || return 1
+    deadline=$((SECONDS + 6))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      pane=$(tmux capture-pane -p -t "$target" 2>/dev/null || true)
+      case "$pane" in *"$probe"*) return 0 ;; esac
+      sleep 0.5
+    done
+    tmux send-keys -t "$target" C-u 2>/dev/null || true
+  done
+  return 1
+}
+
 spawn_current_path() { # <target>
   case "$BACKEND" in
   tmux) fm_backend_tmux_current_path "$1" ;;
@@ -6283,9 +6398,15 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     spawn_lease_herdr_slot
   else
     if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
-      spawn_send_text_line "$WT_TARGET" "treehouse --root $(shell_quote "$SPAWN_TREEHOUSE_ROOT") get"
+      spawn_send_setup_line "$WT_TARGET" "treehouse --root $(shell_quote "$SPAWN_TREEHOUSE_ROOT") get" || {
+        echo "error: the worktree-acquisition line never landed in task $ID's pane; the pane shell was not ready to receive it (nothing was launched, and no worktree was leased); $(spawn_endpoint_hint)" >&2
+        exit 1
+      }
     else
-      spawn_send_text_line "$WT_TARGET" 'treehouse get'
+      spawn_send_setup_line "$WT_TARGET" 'treehouse get' || {
+        echo "error: the worktree-acquisition line never landed in task $ID's pane; the pane shell was not ready to receive it (nothing was launched, and no worktree was leased); $(spawn_endpoint_hint)" >&2
+        exit 1
+      }
     fi
 
     # Wait for the treehouse subshell: the pane's cwd moves from the project to the worktree.
@@ -8112,13 +8233,13 @@ else
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+spawn_send_setup_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
 # Export the compact-adviser kill switch into the pane shell through the same
 # pre-launch channel, so later commands in that shell inherit it too. The launch
 # command independently establishes the value for the agent process itself.
-spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"
+spawn_send_setup_line "$T" "export COMPACT_ADVISER_DISABLE=1"
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
-  spawn_send_text_line "$T" "export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST")"
+  spawn_send_setup_line "$T" "export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST")"
 fi
 # Mark the pane as a task worker so inherited primary hooks stand down and
 # bin/fm-test-run.sh can refuse to run the suite in the repository's primary
@@ -8127,7 +8248,7 @@ fi
 # The id reached a validated bare-slug charset above, so it carries no shell
 # syntax of its own.
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
-  spawn_send_text_line "$T" "export FM_TASK_ID=$ID"
+  spawn_send_setup_line "$T" "export FM_TASK_ID=$ID"
 fi
 # Export FM_HOME into the pane shell on the same pre-launch channel as GOTMPDIR
 # and COMPACT_ADVISER_DISABLE so the worker window never inherits another home's
@@ -8135,12 +8256,12 @@ fi
 # panes get this home; a secondmate pane gets its own home. The launch command
 # independently sets FM_HOME for the agent process so a lost pane export cannot
 # leak an inherited home.
-spawn_send_text_line "$T" "export FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME")"
+spawn_send_setup_line "$T" "export FM_HOME=$(shell_quote "$SPAWN_WORKER_FM_HOME")"
 # Send through the exact pane channel that already ships GOTMPDIR, so every pane
 # backend and harness - ship, scout, and secondmate - gets it before launch. Skipped
 # entirely when trace context is off.
 if [ -n "$SPAWN_TRACEPARENT" ]; then
-  if spawn_send_text_line "$T" "export TRACEPARENT=$SPAWN_TRACEPARENT"; then
+  if spawn_send_setup_line "$T" "export TRACEPARENT=$SPAWN_TRACEPARENT"; then
     if ! spawn_record_traceparent; then
       LAUNCH="unset TRACEPARENT; $LAUNCH"
     fi
@@ -8289,17 +8410,13 @@ else
     # keep an errexit pane shell open in both cases.
     LAUNCH_SOURCE_TEXT="if [ -e $(shell_quote "$LAUNCH_FILE") ]; then $LAUNCH_SOURCE_TEXT || true; else echo 'error: private launch file was already removed; refusing worker launch' >&2; fi"
   fi
-  if ! spawn_send_literal "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT"; then
+  if ! spawn_send_launch_line "$T" "$SPAWN_SHELL_PREFIX$LAUNCH_SOURCE_TEXT" "${LAUNCH_FILE##*/}"; then
     [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
+    echo "error: the launch line never landed in task $ID's pane; the pane shell was not ready to receive it (no worker was launched); $(spawn_endpoint_hint)" >&2
     exit 1
   fi
-  sleep 0.3
   if [ "${HERDR_PROJECTED:-0}" -eq 1 ]; then
     HERDR_PROJECTION_ABORT_CLEANUP=0
-  fi
-  if ! spawn_send_key "$T" Enter; then
-    [ "$ORCA_LAUNCH_ENV_ENABLED" != 1 ] || spawn_orca_launch_send_fail
-    exit 1
   fi
   if [ "$ORCA_LAUNCH_ENV_ENABLED" = 1 ]; then
     spawn_orca_wait_launch_consumed

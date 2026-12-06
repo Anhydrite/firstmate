@@ -97,3 +97,26 @@ busy (streaming):     ⣾ Generating… (8s Esc/Ctrl+C to interrupt)
 - `--worktree` and `--add-dir` are vibe features that firstmate does not use; the
   worktree comes from firstmate's own pool so the isolation contract stays one
   implementation.
+
+## Resolved while verifying: the pane-readiness blocker
+
+The first end-to-end dispatches on this host failed at worktree acquisition with
+`treehouse get did not enter an isolated worktree within 60s ... last seen
+'<project>': it is the spawning project itself`, and identically for `opencode`.
+The cause was not the pool and not the adapter: this host's login shell takes
+several seconds to draw its first prompt, so the setup line typed into the
+brand-new window was discarded during shell startup, and the isolation wait then
+spent its whole window on a pane that had never received the command.
+
+`bin/fm-spawn.sh` now waits for the pane to report a shell in front and a drawn
+prompt behind (`spawn_pane_shell_ready`) and proves each typed line landed,
+retrying after Ctrl-U (`spawn_send_setup_line`, `spawn_send_launch_line`). A pane
+whose backend answers no pane id at all keeps the previous plain send, so a
+stubbed or unwired backend is never failed by an unobservable pane. With that in
+place the same command spawns a vibe worker end to end:
+`spawned <id> harness=vibe kind=ship mode=local-only window=firstmate:fm-<id>
+worktree=~/.treehouse/<project>-<hash>/N/<project>`, the worker creates and
+commits its file on `fm/<id>`, and appends
+`done [at=...]: ready in branch fm/<id>`.
+`tests/fm-spawn-pane-readiness.test.sh` pins the readiness wait, its deadline,
+the Ctrl-U retry, and the unobservable-pane fallback.
