@@ -34,7 +34,12 @@ unset _FM_SESSION_LOCK_LIB_DIR
 # (verified, omp 18.1.11) and `agy` or `antigravity`, and a substring match would
 # claim ompd, comp, or unrelated antigravity commands.
 # omp's own daemon workers share that name and are excluded by fm_omp_daemon_worker below.
-FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$'
+# vibe (Mistral Vibe CLI) runs a two-process tree: the model/TUI loop as comm
+# `vibe-rs` and the tool/app server that spawns tool subprocesses as comm
+# `vibe-app-server` (verified live, vibe 3.2.0: a tool call's nearest harness
+# ancestor is vibe-app-server, whose parent is vibe-rs). All three are anchored
+# exact names, so a command merely carrying the fragment is never claimed.
+FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$|^omp$|^agy$|^antigravity$|^vibe$|^vibe-rs$|^vibe-app-server$'
 
 # True when full argument string $1 is one of omp's daemon worker processes
 # (`omp __omp_worker_daemon_broker`, `omp __omp_worker_mnemopi_embed`, ...):
@@ -65,7 +70,12 @@ fm_omp_daemon_worker() {  # <args>
 # FM_HARNESS_RE. Used only for the stricter path evidence below, where the
 # loose regex would also match ordinary firstmate paths such as
 # bin/fm-claude-stop-autoarm.sh.
-FM_HARNESS_NAMES=(claude codex opencode grok kimi pi-signed pi omp agy)
+# vibe's bare `vibe` component is deliberately absent while its two process
+# names are present: ~/.vibe is vibe's own config directory, so a `vibe` path
+# component would claim ordinary commands run under it, whereas `vibe-rs` and
+# `vibe-app-server` exist only in the installed tool tree
+# (~/.local/share/uv/tools/mistral-vibe/bin).
+FM_HARNESS_NAMES=(claude codex opencode grok kimi pi-signed pi omp agy vibe-rs vibe-app-server)
 
 # Print the exact harness name carried by executable path $1 - its own basename
 # or any directory component - or return 1.

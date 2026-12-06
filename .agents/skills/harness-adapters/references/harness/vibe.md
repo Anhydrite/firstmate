@@ -1,0 +1,72 @@
+# vibe (Mistral Vibe CLI)
+
+Verified on vibe 3.2.0 through a tmux pane on Linux. Crewmate and scout adapter
+only: it has no primary wake adapter and never runs a secondmate.
+
+## Identity
+
+- The session process is `vibe-rs` (the Rust TUI/model loop); the child that
+  spawns tool subprocesses is `vibe-app-server`. Both are anchored exact names in
+  `bin/fm-harness.sh` and `bin/fm-session-lock-lib.sh`, and the session lock's
+  anchor pid is one of them.
+- vibe publishes `VIBE_SESSION=1` on every tool subprocess it runs. It does not
+  scrub an inherited `CLAUDECODE`, so the marker is gated on a genuine vibe
+  ancestry exactly like `FM_OMP_HARNESS` and `FM_HERMES_HARNESS`: inside a vibe
+  tree it identifies the session, and anywhere else it changes nothing.
+- `FM_VIBE_HARNESS=vibe` is the launch-boundary override `bin/fm-spawn.sh`
+  establishes. It is a precedence override, never evidence on its own.
+- `bin/fm-spawn.sh` clears `VIBE_SESSION` at every other harness's launch
+  boundary, so a worker launched from a vibe primary is never read as vibe when
+  its own ancestry cannot answer.
+
+## Launch
+
+```
+env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
+  [--model <alias>] [--thinking <level>] "<launch brief>"
+```
+
+- The brief rides the positional initial-prompt argument, encoded by the same
+  `__OPINPUT__` helper kiro and hermes use.
+- `--trust` accepts the disposable worktree for that invocation only; without it
+  the worker parks on vibe's folder-trust dialog, which no one answers in a
+  spawned pane.
+- `--auto-approve` is the yolo posture: without it every bash call renders a
+  `Permission for the file_system.bash tool` picker and the turn stalls.
+- `--model` takes a model alias from `vibe --help`/`vibe config`; `--thinking`
+  takes the shared `low|medium|high|xhigh|max` vocabulary (vibe also accepts
+  `off` and per-model levels).
+- The tmux backend only.
+
+## Idle, busy, and delivery
+
+- Idle composer: a bare `>` row with the mode footer row below it
+  (`picovibe · accept edits` / `picovibe · auto approve`) and a status row
+  carrying the project path, model, `usage`, and `ctx`. The composer read for an
+  idle vibe pane is typically `unknown`, the same bare-glyph limitation agy has;
+  delivery therefore depends on the live-turn footer below.
+- Busy: one live-turn row carries the interrupt chord, `⣾ Generating… (8s
+  Esc/Ctrl+C to interrupt)` while the model streams and `⠹ Running command… (0s
+  Esc/Ctrl+C to interrupt)` while a tool call runs. `Esc/Ctrl+C to interrupt` is
+  the delivery acknowledgement that a submitted Enter landed
+  (`FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT`). It is a delivery guard only: no
+  recorded busy state is written from rendered text.
+- vibe exposes no hook or event stream, so there is no busy-state adapter and a
+  task's state comes from the `fm-spawn`/`fm-interrupt`/`fm-recovery` records
+  plus that rendered acknowledgement.
+
+## Control
+
+- Interrupt: a single `Escape` cancels a running turn, prints a cancellation row,
+  and leaves an idle composer with no repollution, so no clear key is needed and
+  no second press is sent.
+- Exit: the typed `/exit` command (the TUI closes and the pane's shell exits).
+- No interrupt acknowledgement source: `fm_control_interrupt_ack_source` is
+  `none`, so a manual interrupt preserves the adapter-owned busy record.
+
+## Steering and follow-ups
+
+- `bin/fm-send.sh` delivers a steer with the recorded `harness=vibe`; the
+  delivery acknowledgement comes from the busy footer above.
+- vibe retries nothing on its own: a refused tool call stays refused, so a worker
+  that loses `--auto-approve` parks visibly rather than silently editing.

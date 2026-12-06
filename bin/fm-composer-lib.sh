@@ -491,7 +491,7 @@ fm_composer_strip_ghost() {
 # takes its pre-typing baseline with no harness, so without the literal an
 # already-busy kiro pane reads `idle` and wrongly arms the idle-to-busy
 # confirmation.
-FM_DELIVERY_BUSY_REGEX_DEFAULT='esc (to )?interrupt|Working(\.\.\.|…)|Ctrl\+c:cancel|ctrl\+c to stop|esc[[:space:]]+to[[:space:]]+cancel|esc twice to interrupt|^[[:space:]]*❭ Guide Devin while it works$|^[[:space:]]*›[[:space:]]+Kiro is working'
+FM_DELIVERY_BUSY_REGEX_DEFAULT='esc (to )?interrupt|Working(\.\.\.|…)|Ctrl\+c:cancel|ctrl\+c to stop|esc[[:space:]]+to[[:space:]]+cancel|esc twice to interrupt|^[[:space:]]*❭ Guide Devin while it works$|^[[:space:]]*›[[:space:]]+Kiro is working|Esc/Ctrl\+C to interrupt'
 FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT='esc to interrupt|…[[:space:]]+\([0-9]+[smh]'
 # Devin 3000.11.1: the working composer and interrupt hint are independent
 # delivery signals. Neither is used as semantic worker-state evidence.
@@ -567,6 +567,16 @@ FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT='^[[:space:]]*Running for [0-9]+([.][0-
 # as a grep of these docs in another harness's pane, is never read as busy.
 FM_DELIVERY_KIRO_BUSY_REGEX_DEFAULT='^[[:space:]]*›[[:space:]]+Kiro is working'
 FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT='^[[:space:]]*(🌑|🌒|🌓|🌔|🌕|🌖|🌗|🌘)[[:space:]]+·[[:space:]]+'
+# vibe (Mistral Vibe CLI) draws one live-turn row that carries the interrupt
+# chord in parentheses, `⣾ Generating… (8s Esc/Ctrl+C to interrupt)` while the
+# model streams and `⠹ Running command… (0s Esc/Ctrl+C to interrupt)` while a
+# tool call runs, over an idle composer of a bare `>` row (verified live, vibe
+# 3.2.0). `Esc/Ctrl+C to interrupt` is the harness's own wording and no idle
+# surface carries it, so the token is delivery-safe; the trailing elapsed cell
+# and spinner frame rotate and are deliberately not matched. Delivery guard
+# only: recorded worker state comes from bin/fm-busy-lib.sh, which reads the
+# composer verdict for vibe because the CLI publishes no hook or event stream.
+FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT='Esc/Ctrl\+C to interrupt'
 
 fm_busy_lines_match() {  # [harness]
   local harness=${1:-} lines regex
@@ -589,6 +599,7 @@ fm_busy_lines_match() {  # [harness]
       polytoken) regex=$FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT ;;
       kiro) regex=$FM_DELIVERY_KIRO_BUSY_REGEX_DEFAULT ;;
       kimi) regex=$FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT ;;
+      vibe) regex=$FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT ;;
       cursor) regex=$FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT ;;
       '') regex=$FM_DELIVERY_BUSY_REGEX_DEFAULT ;;
       *)

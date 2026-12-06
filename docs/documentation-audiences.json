@@ -242,6 +242,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/harness-adapters/references/harness/vibe.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/harness-adapters/references/harness/muse.md",
       "audience": "agent-runtime"
     },
@@ -587,6 +591,10 @@
     },
     {
       "path": "docs/verification/kiro.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "docs/verification/vibe.md",
       "audience": "maintainer-verification"
     },
     {

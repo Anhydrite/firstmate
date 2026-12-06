@@ -3188,6 +3188,18 @@ launch_template() {
   cortex) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI __CORTEXBIN__ --dangerously-allow-all-tool-calls --plugin-dir __CORTEXPLUGIN__ __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  # vibe (Mistral Vibe CLI): an interactive TUI whose positional argument is the
+  # initial prompt (verified live, vibe 3.2.0), so the brief rides that argument
+  # exactly as kiro's does, encoded by the same __OPINPUT__ helper. --trust
+  # accepts the disposable worktree for this invocation only, which is what
+  # keeps vibe's folder-trust dialog from parking the worker on its first turn
+  # (a spawned worker's pane has nobody to answer it), and --auto-approve is the
+  # equivalent of the other adapters' yolo posture: without it every bash call
+  # renders a `Permission for the ... tool` picker and the worker stalls. Every
+  # foreign harness marker is cleared at this boundary because vibe publishes
+  # VIBE_SESSION=1 without scrubbing an inherited CLAUDECODE, so a vibe worker
+  # launched from a claude primary must not be read as claude.
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION FM_VIBE_HARNESS=vibe __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -3344,7 +3356,7 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = vibe ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3376,6 +3388,10 @@ fi
 
 # Hermes is verified only as a visible tmux worker. Other backends do not
 # yet prove its profile-prefixed composer or native process identity.
+if [ "$HARNESS" = vibe ] && [ "$BACKEND" != tmux ]; then
+  echo "error: vibe is verified on the tmux backend only; backend=$BACKEND is unsupported" >&2
+  exit 1
+fi
 if [ "$HARNESS" = hermes ] && [ "$BACKEND" != tmux ]; then
   echo "error: hermes is verified on the tmux backend only; backend=$BACKEND is unsupported" >&2
   exit 1
@@ -3489,6 +3505,16 @@ agy)
 kiro)
   KIRO_BIN=$(resolve_pi_executable kiro-cli) || {
     echo "error: kiro-cli executable not found on PATH; install Kiro CLI or select a different verified harness" >&2
+    exit 1
+  }
+  ;;
+vibe)
+  # vibe 3.2.0 installs the launcher as `vibe` (a uv tool shim that execs the
+  # Rust binary whose comm is `vibe-rs`). The absolute path is resolved here so
+  # the pane runs exactly the binary this spawn verified, not whatever PATH the
+  # long-lived tmux daemon happens to hold.
+  VIBE_BIN=$(resolve_pi_executable vibe) || {
+    echo "error: vibe executable not found on PATH; install the Mistral Vibe CLI or select a different verified harness" >&2
     exit 1
   }
   ;;
@@ -3866,7 +3892,7 @@ model_flag_for_harness() {
     [ "$oc_major" = 1 ] || return 0
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
-  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro)
+  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | vibe)
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
   # polytoken encodes reasoning effort inside the model reference, so the
@@ -3959,6 +3985,14 @@ effort_flag_for_harness() {
   omp)
     # omp 18.1.11 --thinking accepts off|minimal|low|medium|high|xhigh|max|auto,
     # a superset of the shared vocabulary, so every level maps straight across.
+    case "$effort" in
+    low | medium | high | xhigh | max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
+    esac
+    ;;
+  vibe)
+    # vibe 3.2.0 --thinking accepts off|low|medium|high|xhigh|max, or any level
+    # the model lists (`vibe --help`), so every shared level maps straight
+    # across to its own reasoning axis.
     case "$effort" in
     low | medium | high | xhigh | max) printf -- '--thinking %s ' "$(shell_quote "$effort")" ;;
     esac
@@ -6653,7 +6687,7 @@ BUSY_GEN=
     }
     [ "$RELAUNCH" -ne 1 ] || RELAUNCH_REPLACEMENT_BUSY_GEN=$BUSY_GEN
     ;;
-  gemini | devin | commandcode | polytoken | cortex | kiro | hermes)
+  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | vibe)
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE_REAL" "$ID") || {
         echo "error: failed to arm the busy-state contract for $ID" >&2
@@ -7774,6 +7808,9 @@ hermes)
   LAUNCH=${LAUNCH//__HERMESPROFILE__/$HERMES_PROFILE_FLAG}
   LAUNCH=${LAUNCH//__HERMESHOOKS__/"$(shell_quote "$STATE_REAL/$ID.hermes-hooks")"}
   ;;
+vibe)
+  LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
+  ;;
 cortex)
   LAUNCH=${LAUNCH//__CORTEXBIN__/"$(shell_quote "$CORTEX_BIN")"}
   LAUNCH=${LAUNCH//__CORTEXPLUGIN__/"$(shell_quote "$STATE_REAL/$ID.cortex-plugin")"}
@@ -7832,8 +7869,8 @@ case "$LAUNCH" in
   ;;
 esac
 case "$HARNESS" in
-claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes)
-  LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI $LAUNCH"
+claude | codex | opencode | pi | pi-signed | grok | kimi | gemini | muse | rovo | agy | devin | commandcode | cortex | kiro | hermes | vibe)
+  LAUNCH="env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION $LAUNCH"
   ;;
 esac
 # Crewmate panes are created by a long-lived tmux/herdr daemon that does not

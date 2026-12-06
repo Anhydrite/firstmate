@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Detect the agent harness this process tree runs on.
-# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|kiro|hermes|unknown
+# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|kiro|hermes|vibe|unknown
 #        fm-harness.sh crew             print the effective CREWMATE harness
 #                                        (config/crew-harness; "default" resolves to own)
 #        fm-harness.sh secondmate [id]  print the harness the PRIMARY uses to launch
@@ -96,6 +96,27 @@ HARNESS_ANCESTRY_HOPS=16
 harness_marker() {
   if [ "${FM_HERMES_HARNESS:-}" = hermes ] && [ "$(harness_ancestry | awk '{print $2}')" = hermes ]; then
     echo hermes; return
+  fi
+  # vibe (Mistral Vibe CLI) publishes VIBE_SESSION=1 on the tool subprocesses it
+  # runs (verified live, vibe 3.2.0), so unlike omp, kimi, muse, agy, devin, and
+  # kiro it needs no Firstmate-owned launch marker. FM_VIBE_HARNESS=vibe is kept
+  # as the launch-boundary override bin/fm-spawn.sh establishes, and like
+  # FM_OMP_HARNESS it is a PRECEDENCE override rather than evidence: it wins only
+  # when a vibe process is genuinely in the ancestry, so the variable leaking
+  # from a vibe secondmate into that home's claude worker changes nothing.
+  if [ "${FM_VIBE_HARNESS:-}" = vibe ] && [ "$(harness_ancestry | awk '{print $2}')" = vibe ]; then
+    echo vibe; return
+  fi
+  # VIBE_SESSION=1 is gated on the same ancestry proof as FM_OMP_HARNESS and
+  # FM_HERMES_HARNESS, for the reason those are: vibe does not scrub an
+  # inherited CLAUDECODE, so any worker launched from a vibe primary inherits
+  # VIBE_SESSION too, and an ungated marker would rename that worker whenever
+  # the ancestry walk could not answer (a ps-denied sandbox). With the gate the
+  # inherited value changes nothing outside a genuine vibe process tree, while
+  # a real vibe tool subprocess still identifies from `vibe-app-server` above
+  # it. The anchored comm arm below is what covers the walk-failure case.
+  if [ "${VIBE_SESSION:-}" = "1" ] && [ "$(harness_ancestry | awk '{print $2}')" = vibe ]; then
+    echo vibe; return
   fi
   # Cursor is tested BEFORE claude, deliberately. cursor-agent does NOT clear an
   # inherited CLAUDECODE, so a cursor session started by hand from a claude
@@ -283,6 +304,13 @@ harness_process_verdict() {  # <pid>
     # detected by anchored ancestry alone.
     cortex) echo "comm cortex"; return ;;
     hermes) echo "comm hermes"; return ;;
+    # vibe (Mistral Vibe CLI) publishes VIBE_SESSION=1, which the marker layer
+    # above reads; this anchored arm identifies a hand-started `vibe` whose tool
+    # subprocesses carry no marker, and arbitrates precedence when a marker is
+    # inherited from a vibe launcher by a nested worker. The app server is the
+    # child that spawns tool calls and vibe-rs is the long-lived session process
+    # above it (verified live, vibe 3.2.0).
+    vibe|vibe-rs|vibe-app-server) echo "comm vibe"; return ;;
     # Command Code runs as a node bundle that sets its own process title, so
     # the kernel process name is exactly `command-code` (verified, Command Code
     # 1.74.1: comm=command-code and the rewritten argv is the same word).
@@ -459,7 +487,7 @@ supervision_primary_pin() {
   local pin=${FM_SUPERVISION_PRIMARY_HARNESS:-}
   [ "${FM_SUPERVISION_ACTOR:-}" = branch ] && [ -n "$pin" ] || return 0
   case "$pin" in
-    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|hermes)
+    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|hermes|vibe)
       printf '%s\n' "$pin"
       ;;
     *)

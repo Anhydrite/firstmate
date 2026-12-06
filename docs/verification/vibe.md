@@ -1,0 +1,99 @@
+# Mistral Vibe CLI (vibe) verification record
+
+Adapter: `vibe`, crewmate and scout only, tmux backend only.
+Verified binary: vibe 3.2.0 (`/root/.local/bin/vibe`, a uv-tool shim that execs
+the Rust binary), Linux, DeepSeek V4.1 Flash through the Mistral-hosted model.
+
+Every fact below was measured live from a tmux pane on this host; nothing here is
+copied from vendor documentation.
+
+## Identity, measured from the process tree
+
+```
+$ ps -o pid=,ppid=,comm=,args=        # inside a vibe tool call
+1931403 1543584 vibe-rs         vibe
+1931709 1931403 vibe-app-server vibe-app-server
+1949906 1931709 bash            /usr/bin/bash -c ...
+```
+
+- A tool subprocess's nearest harness ancestor is `vibe-app-server`; its parent
+  `vibe-rs` is the long-lived session process. `bin/fm-session-lock-lib.sh`
+  anchors the session lock on one of them (measured: `vibe-app-server`).
+- Tool subprocesses carry `VIBE_SESSION=1`, `VIBE_APP_SERVER_BIN=<install path>`,
+  and `MISTRAL_API_KEY`. `VIBE_SESSION` is the identity marker; `VIBE_APP_SERVER_BIN`
+  is a path, not an identity, and is not read.
+- `CLAUDECODE` is NOT scrubbed from inherited environments, so the marker is gated
+  on a genuine vibe ancestry (see `tests/fm-vibe-harness.test.sh`).
+
+## Primary session
+
+`bin/fm-session-start.sh` inside a vibe session reports `harness: vibe` and
+`bin/fm-lock.sh` acquires and verifies the session lock:
+
+```
+$ FM_HOME=<home> bin/fm-harness.sh     -> vibe
+$ FM_HOME=<home> bin/fm-lock.sh        -> lock acquired: harness pid 1931709
+$ FM_HOME=<home> bin/fm-lock.sh status -> lock: held by live harness pid 1931709
+```
+
+Before this adapter existed the same session reported
+`error: cannot locate harness process in ancestry` and ran read-only.
+
+No wake adapter exists: vibe 3.2.0's `vibe config schema` contains no hook key,
+and no event stream is published to a parent process. A vibe primary therefore
+uses the generic bounded foreground wait over `bin/fm-watch.sh`
+(`docs/supervision-protocols/unknown.md`), which is what the unknown-harness
+fallback prescribes; that is also why vibe is not offered as a secondmate.
+
+## Worker launch, measured end to end
+
+A tmux window running the exact adapter launch:
+
+```
+env -u CLAUDECODE -u VIBE_SESSION FM_VIBE_HARNESS=vibe \
+  /root/.local/bin/vibe --trust --auto-approve "$(cat <home>/data/<id>/brief.md)"
+```
+
+- The TUI started with no trust dialog and ran the brief as its first turn.
+- With a generated ship brief it created the requested file, committed on the
+  task branch, and appended its own status line
+  (`done: ready in branch fm/...`), i.e. the brief's status protocol works from a
+  vibe worker unchanged.
+- Without `--auto-approve` a bash call renders
+  `Permission for the file_system.bash tool (sleep *)` with a four-option picker;
+  a spawned pane has nobody to answer it, which is why the flag is mandatory.
+
+## Idle, busy, delivery, interrupt
+
+Captured frames (tmux `capture-pane`, text projection):
+
+```
+idle:
+> 
+─────────────────────────────── picovibe · auto approve ─
+~/work/<dir>   DeepSeek V4.1 Flash (Mistral Hosted)[low] · usage ▍ 6% · ctx 9.24k/400k
+
+busy (tool call):     ⠹ Running command… (9s Esc/Ctrl+C to interrupt)
+busy (streaming):     ⣾ Generating… (8s Esc/Ctrl+C to interrupt)
+```
+
+- A steer sent by `bin/fm-send.sh` with `harness=vibe` landed and the worker
+  answered it (measured: the reply `delivered-ok` appeared in the pane).
+- The composer read of an idle vibe pane is `unknown` (bare `>` row, same
+  bare-glyph limitation agy has); the busy footer above is therefore the
+  delivery acknowledgement, and it is registered as
+  `FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT`.
+- One `Escape` cancelled a running `sleep 30` turn and left an idle composer with
+  no repollution; the typed `/exit` command closed the TUI and exited the pane's
+  shell.
+
+## Limits recorded, not worked around
+
+- vibe keeps a sticky prompt row above the composer, so historical prompt text
+  stays on screen. That is why nothing here classifies worker state from rendered
+  text: only the delivery acknowledgement reads the screen.
+- No hook system, no per-turn event record, no session-id file: a vibe task's
+  recorded state comes from `fm-spawn`, `fm-interrupt`, and `fm-recovery`.
+- `--worktree` and `--add-dir` are vibe features that firstmate does not use; the
+  worktree comes from firstmate's own pool so the isolation contract stays one
+  implementation.

@@ -65,6 +65,11 @@ fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
     # #{pane_current_command} both read kiro-cli), and a glob would claim
     # unrelated commands containing that fragment.
     kiro-cli) printf 'agent' ;;
+    # vibe (Mistral Vibe CLI) is anchored for the same reason: its launcher and
+    # session processes are the bare words `vibe` (the uv-tool shim a pane's
+    # foreground command reports) and `vibe-rs` (the Rust TUI/model loop), so a
+    # glob would claim unrelated commands containing that fragment.
+    vibe|vibe-rs|vibe-app-server) printf 'agent' ;;
     zsh|bash|sh|dash|ash|ksh|mksh|tcsh|csh|fish) printf 'shell' ;;
     *)
       if fm_harness_path_name "$path" >/dev/null || fm_harness_path_name "$argv0" >/dev/null; then
