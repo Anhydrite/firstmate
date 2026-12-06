@@ -213,10 +213,28 @@ test_vibe_spawn_is_tmux_only_and_carries_the_brief() {
   pass "fm-spawn: vibe is tmux-only, trusted, auto-approved, and carries the brief"
 }
 
-test_vibe_marker_is_cleared_from_other_launches() {
-  grep -q 'env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION' "$SPAWN" \
-    || fail "a non-vibe launch must clear an inherited VIBE_SESSION"
-  pass "fm-spawn: an inherited VIBE_SESSION is cleared at every other launch boundary"
+test_vibe_marker_cannot_rename_another_launch() {
+  # The launch-boundary scrub is deliberately NOT widened to VIBE_SESSION here:
+  # the marker is gated on a genuine vibe ancestry, so a worker that inherits it
+  # (a claude, kimi, or opencode worker started from a vibe primary) is still
+  # identified from its own process tree. This case pins that boundary, because
+  # widening the shared scrub prefix silently rewrites every other adapter's
+  # recorded launch command.
+  local fakebin out
+  fakebin=$(fm_fakebin "$TMP_ROOT/anc-inherited-worker")
+  cat > "$fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"comm="*) printf '%s\n' 'kimi'; exit 0 ;;
+  *"args="*) printf '%s\n' 'kimi --model kimi-code/k3'; exit 0 ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/ps"
+  out=$(VIBE_SESSION=1 PATH="$fakebin:$PATH" "$HARNESS")
+  [ "$out" = kimi ] \
+    || fail "a worker inheriting VIBE_SESSION must keep its own harness identity, got '$out'"
+  pass "fm-spawn: an inherited VIBE_SESSION never renames another adapter's worker"
 }
 
 test_vibe_marker_and_ancestry_detect_the_session
@@ -228,6 +246,6 @@ test_vibe_liveness_names_its_processes_agents
 test_vibe_control_mechanics_are_the_verified_ones
 test_vibe_live_turn_footer_acknowledges_a_submit
 test_vibe_spawn_is_tmux_only_and_carries_the_brief
-test_vibe_marker_is_cleared_from_other_launches
+test_vibe_marker_cannot_rename_another_launch
 
 echo "all fm-vibe-harness tests passed"
