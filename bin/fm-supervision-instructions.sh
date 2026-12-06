@@ -108,6 +108,10 @@ case "$HARNESS" in
     echo 'error: hermes is a crewmate/scout adapter only; primary supervision is unsupported' >&2
     exit 1 ;;
   claude|codex|opencode|pi|grok|cursor|omp|agy) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
+  # vibe has no watcher wake adapter, so its snippet is the honest bounded
+  # foreground wait rather than the unknown-harness placeholder: the harness is
+  # known, only the wake mechanism is absent (docs/verification/vibe.md).
+  vibe) SNIPPET="$DOC_DIR/vibe.md" ;;
   pi-signed) SNIPPET="$DOC_DIR/pi.md" ;;
   *) HARNESS=unknown; SNIPPET="$DOC_DIR/unknown.md" ;;
 esac
