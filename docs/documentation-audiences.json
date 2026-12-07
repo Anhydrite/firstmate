@@ -130,19 +130,11 @@
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/agent-skill-trigger-index/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
       "path": ".agents/skills/ahoy/SKILL.md",
       "audience": "agent-runtime"
     },
     {
       "path": ".agents/skills/ask-user-authority/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/away-quiet-supervision/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -238,15 +230,19 @@
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/harness-adapters/references/harness/hermes.md",
-      "audience": "agent-runtime"
-    },
-    {
       "path": ".agents/skills/harness-adapters/references/harness/kimi.md",
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/harness-adapters/references/harness/hermes.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/harness-adapters/references/harness/kiro.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/harness-adapters/references/harness/vibe.md",
       "audience": "agent-runtime"
     },
     {
@@ -274,18 +270,6 @@
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/harness-adapters/references/harness/vibe.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/lavish-url/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/operational-home-layout/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
       "path": ".agents/skills/process-event-sources/SKILL.md",
       "audience": "agent-runtime"
     },
@@ -302,19 +286,7 @@
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/scout-completion/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
       "path": ".agents/skills/secondmate-provisioning/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/session-start-recovery/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/ship-landing/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -327,10 +299,6 @@
     },
     {
       "path": ".agents/skills/updatefirstmate/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/validation-supervision/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -382,15 +350,19 @@
       "audience": "operator-current"
     },
     {
-      "path": "docs/captain-hold-lifecycle.md",
-      "audience": "maintainer-architecture"
-    },
-    {
       "path": "docs/cd-guard.md",
       "audience": "maintainer-architecture"
     },
     {
       "path": "docs/cmux-backend.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/tern-backend.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/hc-backend.md",
       "audience": "operator-current"
     },
     {
@@ -402,7 +374,15 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/captain-hold-lifecycle.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/documentation-audiences.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/extension-bindings.md",
       "audience": "maintainer-architecture"
     },
     {
@@ -430,18 +410,6 @@
       "audience": "operator-example"
     },
     {
-      "path": "docs/extension-bindings.md",
-      "audience": "maintainer-architecture"
-    },
-    {
-      "path": "docs/external-review-forge.md",
-      "audience": "maintainer-architecture"
-    },
-    {
-      "path": "docs/fleet-ledger.md",
-      "audience": "operator-current"
-    },
-    {
       "path": "docs/fm-test-isolation-proof.md",
       "audience": "maintainer-verification"
     },
@@ -458,6 +426,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/external-review-forge.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/gerrit-forge-integration.md",
       "audience": "maintainer-architecture"
     },
@@ -466,7 +438,7 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/hc-backend.md",
+      "path": "docs/fleet-ledger.md",
       "audience": "operator-current"
     },
     {
@@ -478,15 +450,15 @@
       "audience": "maintainer-architecture"
     },
     {
-      "path": "docs/opencode-2-plugin-port-scope.md",
-      "audience": "maintainer-verification"
-    },
-    {
       "path": "docs/orca-backend.md",
       "audience": "operator-current"
     },
     {
       "path": "docs/paseo-backend.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/rex-backend.md",
       "audience": "operator-current"
     },
     {
@@ -506,16 +478,12 @@
       "audience": "operator-current"
     },
     {
-      "path": "docs/rex-backend.md",
-      "audience": "operator-current"
+      "path": "docs/secondmate-parent-channel.md",
+      "audience": "maintainer-architecture"
     },
     {
       "path": "docs/scripts.md",
       "audience": "operator-current"
-    },
-    {
-      "path": "docs/secondmate-parent-channel.md",
-      "audience": "maintainer-architecture"
     },
     {
       "path": "docs/sessionstart-nudge.md",
@@ -523,10 +491,6 @@
     },
     {
       "path": "docs/subagent-guard.md",
-      "audience": "maintainer-architecture"
-    },
-    {
-      "path": "docs/supervision-host.md",
       "audience": "maintainer-architecture"
     },
     {
@@ -538,11 +502,11 @@
       "audience": "agent-runtime"
     },
     {
-      "path": "docs/supervision-protocols/codex-checkpoint.md",
+      "path": "docs/supervision-protocols/codex.md",
       "audience": "agent-runtime"
     },
     {
-      "path": "docs/supervision-protocols/codex.md",
+      "path": "docs/supervision-protocols/codex-checkpoint.md",
       "audience": "agent-runtime"
     },
     {
@@ -555,6 +519,10 @@
     },
     {
       "path": "docs/supervision-protocols/omp.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "docs/supervision-protocols/vibe.md",
       "audience": "agent-runtime"
     },
     {
@@ -574,15 +542,11 @@
       "audience": "agent-runtime"
     },
     {
-      "path": "docs/supervision-protocols/vibe.md",
-      "audience": "agent-runtime"
+      "path": "docs/supervision-host.md",
+      "audience": "maintainer-architecture"
     },
     {
       "path": "docs/t3code-backend.md",
-      "audience": "operator-current"
-    },
-    {
-      "path": "docs/tern-backend.md",
       "audience": "operator-current"
     },
     {
@@ -596,6 +560,10 @@
     {
       "path": "docs/turnend-guard.md",
       "audience": "operator-current"
+    },
+    {
+      "path": "docs/opencode-2-plugin-port-scope.md",
+      "audience": "maintainer-verification"
     },
     {
       "path": "docs/usage-warner.md",
@@ -634,6 +602,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/verification/vibe.md",
+      "audience": "maintainer-verification"
+    },
+    {
       "path": "docs/verification/lint-option-a.md",
       "audience": "maintainer-verification"
     },
@@ -642,11 +614,11 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/verification/polytoken.md",
+      "path": "docs/verification/process-event-sources.md",
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/verification/process-event-sources.md",
+      "path": "docs/verification/polytoken.md",
       "audience": "maintainer-verification"
     },
     {
@@ -678,10 +650,6 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/verification/vibe.md",
-      "audience": "maintainer-verification"
-    },
-    {
       "path": "docs/voice-relay.md",
       "audience": "operator-current"
     },
@@ -702,11 +670,11 @@
       "audience": "public-product"
     },
     {
-      "path": "tests/captures/kimi-code-2.3.0/README.md",
+      "path": "tests/captures/no-mistakes-v1.70.1/README.md",
       "audience": "maintainer-verification"
     },
     {
-      "path": "tests/captures/no-mistakes-v1.70.1/README.md",
+      "path": "tests/captures/kimi-code-2.3.0/README.md",
       "audience": "maintainer-verification"
     },
     {
@@ -720,6 +688,38 @@
     {
       "path": "tests/fixtures/codex-0.172.0-hooks/picker.txt",
       "audience": "maintainer-verification"
+    },
+    {
+      "path": ".agents/skills/agent-skill-trigger-index/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/away-quiet-supervision/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/lavish-url/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/operational-home-layout/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/scout-completion/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/session-start-recovery/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/ship-landing/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/validation-supervision/SKILL.md",
+      "audience": "agent-runtime"
     }
   ]
 }
