@@ -333,8 +333,46 @@ turn end, one appended wake, `run: delivered wake shape 1:1 pid=2405408` two
 seconds later, the doorbell line visible in the pane, and `state/.wake-queue` back
 to 0 bytes after the session drained and acknowledged it.
 
+## Session-start repair, measured (2026-12-07)
+
+The mechanism is the default rather than a manual install: a Vibe session start runs
+`bin/fm-vibe-hook.sh ensure` (from `bin/fm-bootstrap.sh`, local phase), which
+installs a missing region, refreshes a stale region or receiver, and turns any
+refusal into one actionable line.
+
+Measured with a temporary HOME and a fake `ps` reporting a `vibe-app-server`
+ancestry, so `bin/fm-harness.sh` resolves `vibe`:
+
+```
+$ HOME=<tmp> FM_HOME=<tmp-home> FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip bin/fm-bootstrap.sh
+MISSING: the Vibe turn-end supervision hook (install: bin/fm-vibe-hook.sh install) - refused: Vibe hooks config is not a regular non-symlink file at <tmp>/.vibe/hooks.toml.
+$ ls -l <tmp>/.vibe/hooks.toml        # still the captain's symlink, untouched
+lrwxrwxrwx ... -> ../real.toml
+
+$ printf '1\n' > <tmp-home>/state/.lock   # the session that holds the home's lock
+$ HOME=<tmp> FM_HOME=<tmp-home> FM_BOOTSTRAP_NETWORK=skip bin/fm-bootstrap.sh
+BOOTSTRAP_INFO: the Vibe turn-end supervision hook in <tmp>/.vibe installed the Firstmate region; installed the hook receiver.
+$ grep -c 'BEGIN FIRSTMATE VIBE HOOKS' <tmp>/.vibe/hooks.toml
+1
+
+$ rm <tmp-home>/state/.lock                 # no session lock: report, never write
+$ HOME=<tmp2> FM_HOME=<tmp-home> FM_BOOTSTRAP_NETWORK=skip bin/fm-bootstrap.sh
+MISSING: the Vibe turn-end supervision hook (install: bin/fm-vibe-hook.sh install) - the Firstmate Vibe hook region is missing from <tmp2>/.vibe/hooks.toml.
+$ grep -c 'BEGIN FIRSTMATE VIBE HOOKS' <tmp2>/.vibe/hooks.toml
+0
+```
+
+`ensure` is silent when the region and receiver are current, so a healthy session
+start prints nothing about the hook. `ensure --check` exits 3 with the reason and
+writes nothing, and that is the mode a lock-refused or standalone run uses, so a
+machine-level config change only ever comes from the session holding that home's
+lock. A stale region (after an update that changes the registered hooks) or a
+stale receiver is refreshed instead, and the captain's own hooks outside the
+marked region stay byte-identical.
+
 `bin/fm-vibe-rewake.sh status` reports the same channel, liveness, and queue shape
 that these captures show, and `tests/fm-vibe-hook.test.sh` pins the installer
-region, the receiver's silence and home scoping, one delivery per queue shape, the
-durable `vibe-rewake-delivery` wake on an unproved delivery, `stop`, and the
-stand-down when the lock owner changes.
+region, `ensure`'s install/refresh/silent/refused outcomes, the session-start
+diagnostic and repair, the receiver's silence and home scoping, one delivery per
+queue shape, the durable `vibe-rewake-delivery` wake on an unproved delivery, and
+the stand-down on a lock-owner change or another session's close.

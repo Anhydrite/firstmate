@@ -43,6 +43,7 @@ The tier is a property of the harness surface, not of the home.
 | omp | Run | [omp](#omp) |
 | Antigravity (agy) | Run | [Antigravity (agy)](#antigravity-agy) |
 | Cursor compaction | Uncovered | [Cursor compaction](#cursor-compaction) |
+| Vibe | Nudge | [Vibe](#vibe) |
 
 ### Why the run tier exists
 
@@ -381,6 +382,12 @@ The wrapper drains stdin for the payload's `source` and delegates to `bin/fm-ses
 In linked crewmate worktrees or foreign checkouts, `bin/fm-sessionstart-run.sh` stands down silently and the wrapper emits `{}`.
 In primary or secondmate homes, the wrapper emits the captured digest as `{injectSteps:[{systemMessage:{systemMessage:$digest}}]}` on stdout with exit 0.
 Native stdout context injection gates the ordered digest into model context before the first agent turn.
+
+### Vibe
+
+Vibe has no tracked session-open adapter, so it stays on the nudge tier: the agent runs `bin/fm-session-start.sh` from the tracked session-start instruction, and no hook stdout is carried into model context.
+Its `session_start` hook cannot start a turn, and `additional_context` only rides a user message that is already being sent, so it is not a run-tier transport.
+That same session-start run is what repairs Vibe's supervision hook through `bin/fm-bootstrap.sh`: a Vibe session that never runs the digest keeps the older bounded foreground wait described by `docs/supervision-protocols/vibe.md`, and its next proper session start installs or refreshes the hook region automatically.
 
 ### Cursor compaction
 

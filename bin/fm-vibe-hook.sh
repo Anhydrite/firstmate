@@ -21,19 +21,41 @@
 #   notification (match re:turn_completed|turn_failed)  arm the detached rewaker
 #   session_end                                         stand the rewaker down
 #
+# `ensure` is the automatic path a Vibe session start runs (bin/fm-bootstrap.sh),
+# so the mechanism survives a firstmate update instead of depending on a manual
+# install: it refreshes a missing or stale region and a stale receiver, creates
+# hooks.toml only when $HOME/.vibe already exists and holds no file, and never
+# forces anything it cannot prove safe. `ensure --check` is the same decision
+# without a write, for a read-only session start: it is silent when current and
+# otherwise exits non-zero with the reason, which bootstrap prints as an
+# actionable `MISSING: ... (install: ...)` line.
+#
 # Usage:
 #   fm-vibe-hook.sh install
 #   fm-vibe-hook.sh remove
+#   fm-vibe-hook.sh ensure [--check]
 set -u
 
+CHECK=0
 case "${1:-}" in
   install | remove) ACTION=$1 ;;
+  ensure)
+    ACTION=ensure
+    case "${2:-}" in
+      '') ;;
+      --check) CHECK=1 ;;
+      *)
+        printf 'usage: %s ensure [--check]\n' "${0##*/}" >&2
+        exit 2
+        ;;
+    esac
+    ;;
   -h | --help)
-    sed -n '2,30{s/^# \{0,1\}//;p;}' "$0"
+    sed -n '2,46{s/^# \{0,1\}//;p;}' "$0"
     exit 0
     ;;
   *)
-    printf 'usage: %s install|remove\n' "${0##*/}" >&2
+    printf 'usage: %s install|remove|ensure [--check]\n' "${0##*/}" >&2
     exit 2
     ;;
 esac
@@ -46,14 +68,14 @@ if ! command -v python3 >/dev/null 2>&1; then
   printf 'fm-vibe-hook: refused: python3 with tomllib is required to validate hooks.toml.\n' >&2
   exit 1
 fi
-if [ "$ACTION" = install ] && ! command -v jq >/dev/null 2>&1; then
+if [ "$ACTION" != remove ] && [ "$CHECK" -eq 0 ] && ! command -v jq >/dev/null 2>&1; then
   printf 'fm-vibe-hook: refused: jq is required by the installed Vibe hook receiver.\n' >&2
   exit 1
 fi
 
 HOOK_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-vibe-hook.sh"
 
-python3 - "$ACTION" "$HOME/.vibe" "$HOOK_SOURCE" <<'PY'
+python3 - "$ACTION" "$HOME/.vibe" "$HOOK_SOURCE" "$CHECK" <<'PY'
 import os
 import re
 import stat
@@ -71,6 +93,7 @@ except ImportError:
 
 ACTION = sys.argv[1]
 CONFIG_DIR = sys.argv[2]
+CHECK = sys.argv[4] == "1"
 CONFIG = os.path.join(CONFIG_DIR, "hooks.toml")
 HOOK = os.path.join(CONFIG_DIR, "fm-firstmate-hook.sh")
 BEGIN = b"# BEGIN FIRSTMATE VIBE HOOKS"
@@ -267,51 +290,138 @@ def validate_firstmate_files_for_remove() -> None:
             refuse(f"Firstmate hook receiver has unexpectedly broad permissions at {HOOK}.")
 
 
-try:
-    if not os.path.isdir(CONFIG_DIR) or os.path.islink(CONFIG_DIR):
-        refuse(f"Vibe config directory is missing or unexpected at {CONFIG_DIR}.")
-    config_info = regular_not_symlink(CONFIG, "Vibe hooks config")
-    with open(CONFIG, "rb") as stream:
-        original = stream.read()
-    parse_toml(original, "hooks.toml")
+def expected_region(region) -> bytes:
+    separator = b"\n" if region[2] == BEGIN_OWNS_NEWLINE else b""
+    return separator + block(region[2])
+
+
+def planned_config(original: bytes, allow_create: bool):
+    """(candidate, state, created) for one Firstmate region; refuses anything unsafe."""
     region = locate_region(original)
     outside = original if region is None else without_region(original, region)
     if HOOK_NAME in outside:
-        refuse("hooks.toml references fm-firstmate-hook.sh outside the Firstmate-owned region.")
+        refuse(
+            "hooks.toml references fm-firstmate-hook.sh outside the Firstmate-owned region."
+        )
+    if region is None:
+        if not original and not allow_create:
+            refuse(f"the Vibe hooks config is missing at {CONFIG}.")
+        created = not original
+        marker = BEGIN if (created or original.endswith(b"\n")) else BEGIN_OWNS_NEWLINE
+        separator = b"" if (created or original.endswith(b"\n")) else b"\n"
+        return original + separator + block(marker), "missing", created
+    expected = expected_region(region)
+    current = original[region[0] : region[1]] == expected
+    candidate = original[: region[0]] + expected + original[region[1] :]
+    return candidate, "current" if current else "stale", False
 
-    if ACTION == "install":
-        if region is None:
-            marker = BEGIN if original.endswith(b"\n") else BEGIN_OWNS_NEWLINE
-            addition = block(marker)
-            candidate = original + (b"" if original.endswith(b"\n") else b"\n") + addition
-        else:
-            candidate = (
-                original[: region[0]]
-                + ((b"\n" if region[2] == BEGIN_OWNS_NEWLINE else b"") + block(region[2]))
-                + original[region[1] :]
+
+def installed_receiver():
+    """(bytes or None, mode) of the installed receiver."""
+    if not os.path.lexists(HOOK):
+        return None, 0
+    info = regular_not_symlink(HOOK, "Firstmate hook receiver")
+    with open(HOOK, "rb") as stream:
+        return stream.read(), stat.S_IMODE(info.st_mode)
+
+
+def planned_receiver():
+    """(needs_write, replaced) for the installed receiver."""
+    installed, mode = installed_receiver()
+    if installed is None:
+        return True, False
+    if installed != hook_bytes() and not installed.startswith(HOOK_HEADER):
+        refuse(f"Firstmate hook receiver path has unexpected content at {HOOK}.")
+    return installed != hook_bytes() or mode != 0o700, installed != hook_bytes()
+
+
+try:
+    if not os.path.isdir(CONFIG_DIR) or os.path.islink(CONFIG_DIR):
+        refuse(f"Vibe config directory is missing or unexpected at {CONFIG_DIR}.")
+
+    if ACTION == "remove":
+        config_info = regular_not_symlink(CONFIG, "Vibe hooks config")
+        with open(CONFIG, "rb") as stream:
+            original = stream.read()
+        parse_toml(original, "hooks.toml")
+        region = locate_region(original)
+        candidate = original if region is None else without_region(original, region)
+        if region is not None and HOOK_NAME in candidate.decode("utf-8", "replace").encode():
+            refuse(
+                "hooks.toml references fm-firstmate-hook.sh outside the Firstmate-owned region."
             )
-        parse_toml(candidate, "updated hooks.toml")
-        installed = None
-        installed_mode = 0
-        if os.path.lexists(HOOK):
-            info = regular_not_symlink(HOOK, "Firstmate hook receiver")
-            installed_mode = stat.S_IMODE(info.st_mode)
-            with open(HOOK, "rb") as stream:
-                installed = stream.read()
-            if installed != hook_bytes() and not installed.startswith(HOOK_HEADER):
-                refuse(f"Firstmate hook receiver path has unexpected content at {HOOK}.")
-        if installed != hook_bytes() or installed_mode != 0o700:
-            atomic_write(HOOK, hook_bytes(), 0o700)
-        if candidate != original:
-            atomic_write(CONFIG, candidate, stat.S_IMODE(config_info.st_mode))
-    else:
         validate_firstmate_files_for_remove()
-        candidate = outside
         parse_toml(candidate, "hooks.toml after Firstmate region removal")
         if candidate != original:
             atomic_write(CONFIG, candidate, stat.S_IMODE(config_info.st_mode))
         if os.path.lexists(HOOK):
             os.unlink(HOOK)
+        raise SystemExit(0)
+
+    allow_create = ACTION == "ensure"
+    if os.path.lexists(CONFIG):
+        config_info = regular_not_symlink(CONFIG, "Vibe hooks config")
+        with open(CONFIG, "rb") as stream:
+            original = stream.read()
+    elif allow_create:
+        config_info = None
+        original = b""
+    else:
+        refuse(f"Vibe hooks config is missing at {CONFIG}.")
+
+    parse_toml(original, "hooks.toml")
+    candidate, state, created = planned_config(original, allow_create)
+    receiver_needs_write, receiver_replaced = (
+        (False, False) if CHECK else planned_receiver()
+    )
+    if CHECK:
+        # bootstrap prints this reason on its own actionable MISSING line.
+        if state != "current":
+            if state == "missing":
+                print(
+                    f"fm-vibe-hook: the Firstmate Vibe hook region is missing from {CONFIG}.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"fm-vibe-hook: the Firstmate Vibe hook region in {CONFIG} is stale.",
+                    file=sys.stderr,
+                )
+            raise SystemExit(3)
+        installed, mode = installed_receiver()
+        if installed != hook_bytes() or mode != 0o700:
+            print(
+                f"fm-vibe-hook: the Firstmate Vibe hook receiver at {HOOK} is "
+                + ("missing" if installed is None else "stale")
+                + ".",
+                file=sys.stderr,
+            )
+            raise SystemExit(3)
+        raise SystemExit(0)
+
+    parse_toml(candidate, "updated hooks.toml")
+    actions = []
+    if state != "current":
+        if created:
+            candidate = b"# Vibe hooks for this machine.\n" + candidate
+            parse_toml(candidate, "new hooks.toml")
+        mode = 0o600 if config_info is None else stat.S_IMODE(config_info.st_mode)
+        atomic_write(CONFIG, candidate, mode)
+        actions.append("created hooks.toml with the Firstmate region" if created
+                       else ("installed the Firstmate region" if state == "missing"
+                             else "refreshed the Firstmate region"))
+    if receiver_needs_write:
+        atomic_write(HOOK, hook_bytes(), 0o700)
+        actions.append("refreshed the hook receiver" if receiver_replaced
+                       else "installed the hook receiver")
+    if actions:
+        print(
+            "the Vibe turn-end supervision hook in "
+            + CONFIG_DIR
+            + " "
+            + "; ".join(actions)
+            + "."
+        )
 except OSError as error:
     refuse(f"filesystem operation failed: {error}.")
 PY

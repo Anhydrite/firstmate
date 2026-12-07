@@ -65,7 +65,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-turnend-guard-grok.sh` | Grok Stop-hook adapter for the primary turn-end guard                              |
 | `fm-progress-sweep.sh`   | Read-only predicate naming this home's backlog items that are idle with no typed reason, for the heartbeat's `progress-orphan` wakes in a home with `config/progress-sweep` |
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
-| `fm-vibe-hook.sh`        | Surgically install or remove Vibe's guarded machine-level event hooks and their receiver |
+| `fm-vibe-hook.sh`        | Surgically install, remove, or keep current Vibe's guarded machine-level event hooks and their receiver |
 | `fm-vibe-rewake.sh`      | Deliver a queued Firstmate wake into an idle Vibe tmux pane from a detached rewaker |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |

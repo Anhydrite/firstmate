@@ -406,6 +406,115 @@ test_stop_never_ends_another_sessions_delivery() {
   pass "fm-vibe-rewake: a close only stands down the delivery its own session owns"
 }
 
+# --- automatic session-start repair -------------------------------------------
+
+test_ensure_repairs_a_missing_or_stale_hook() {
+  local home="$TMP_ROOT/ensure" out rc
+  seed_home "$home"
+  out=$(HOME=$home vibe_installer ensure --check 2>&1)
+  rc=$?
+  assert_equals "3" "$rc" "check must report a missing region as actionable"
+  assert_contains "$out" "is missing" "check must name the missing region"
+
+  out=$(HOME=$home vibe_installer ensure 2>&1) || fail "ensure must install a missing region"
+  assert_contains "$out" "installed the Firstmate region" "ensure must report what it installed"
+  head -c "$(wc -c <"$home/captain-hooks.toml")" "$home/.vibe/hooks.toml" | cmp -s - "$home/captain-hooks.toml" \
+    || fail "ensure must preserve the captain's own hooks"
+  out=$(HOME=$home vibe_installer ensure 2>&1) || fail "a second ensure must succeed"
+  assert_equals "" "$out" "ensure must stay silent when the hook is current"
+  HOME=$home vibe_installer ensure --check >/dev/null 2>&1 || fail "check must pass on a current hook"
+
+  # A firstmate update that changes the registered region or the receiver must be
+  # repaired rather than left broken.
+  python3 - "$home/.vibe/hooks.toml" <<'PY2'
+import sys
+path = sys.argv[1]
+data = open(path).read()
+assert "timeout = 5.0" in data
+open(path, "w").write(data.replace("timeout = 5.0", "timeout = 9.0", 1))
+PY2
+  HOME=$home vibe_installer ensure --check >/dev/null 2>&1 && fail "check must report a stale region"
+  out=$(HOME=$home vibe_installer ensure 2>&1) || fail "ensure must refresh a stale region"
+  assert_contains "$out" "refreshed the Firstmate region" "ensure must report the refresh"
+  assert_no_grep 'timeout = 9.0' "$home/.vibe/hooks.toml"
+  printf '#!/usr/bin/env bash\n# Firstmate Vibe hook receiver. an older build\n' >"$home/.vibe/fm-firstmate-hook.sh"
+  chmod 700 "$home/.vibe/fm-firstmate-hook.sh"
+  out=$(HOME=$home vibe_installer ensure 2>&1) || fail "ensure must refresh a stale receiver"
+  assert_contains "$out" "refreshed the hook receiver" "ensure must report the receiver refresh"
+  assert_no_grep 'an older build' "$home/.vibe/fm-firstmate-hook.sh"
+  pass "fm-vibe-hook: ensure installs a missing region, refreshes a stale one, and stays silent when current"
+}
+
+test_ensure_creates_only_inside_an_existing_vibe_home() {
+  local home="$TMP_ROOT/ensure-create" bare="$TMP_ROOT/ensure-no-vibe" out rc
+  mkdir -p "$home/.vibe"
+  HOME=$home vibe_installer ensure >/dev/null 2>&1 || fail "ensure must create hooks.toml when ~/.vibe exists"
+  python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],"rb"))' "$home/.vibe/hooks.toml" \
+    || fail "a created hooks.toml must be valid TOML"
+  assert_contains "$(cat "$home/.vibe/hooks.toml")" 'name = "firstmate-vibe-turn-end"' \
+    "a created file must carry the turn-end hook"
+
+  mkdir -p "$bare"
+  out=$(HOME=$bare vibe_installer ensure 2>&1)
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "ensure must refuse when ~/.vibe does not exist"
+  assert_contains "$out" "Vibe config directory is missing" "the refusal must name the missing directory"
+  assert_absent "$bare/.vibe/hooks.toml" "ensure must never create ~/.vibe"
+
+  # An unsafe file is refused loudly and never rewritten.
+  seed_home "$home/symlink"
+  mv "$home/symlink/.vibe/hooks.toml" "$home/symlink/real.toml"
+  ln -s ../real.toml "$home/symlink/.vibe/hooks.toml"
+  out=$(HOME=$home/symlink vibe_installer ensure 2>&1)
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "ensure must refuse a symlinked hooks.toml"
+  assert_contains "$out" "not a regular non-symlink file" "the refusal must name the symlink"
+  assert_equals "$(cat "$home/symlink/captain-hooks.toml")" "$(cat "$home/symlink/real.toml")" \
+    "a refused ensure must leave the real file untouched"
+  pass "fm-vibe-hook: ensure creates hooks.toml only inside an existing Vibe home and never forces an unsafe one"
+}
+
+test_bootstrap_reports_and_repairs_the_vibe_hook() {
+  local fakebin home out ps_bin
+  ps_bin=$(command -v ps)
+  fakebin=$(fm_fakebin "$TMP_ROOT/bootstrap-ancestry")
+  cat >"$fakebin/ps" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *"comm="*) printf '%s\\n' 'vibe-app-server'; exit 0 ;;
+  *"args="*) printf '%s\\n' 'vibe-app-server'; exit 0 ;;
+esac
+exec "$ps_bin" "\$@"
+SH
+  chmod +x "$fakebin/ps"
+  home="$TMP_ROOT/bootstrap-home"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/.vibe"
+  printf '[[hooks]]\nname = "mine"\ntype = "notification"\ncommand = "true"\n' >"$home/captain-hooks.toml"
+  cp "$home/captain-hooks.toml" "$home/.vibe/real.toml"
+  ln -s ../real.toml "$home/.vibe/hooks.toml"
+
+  out=$(env -u VIBE_SESSION -u CLAUDECODE HOME="$home" FM_HOME="$home" FM_BOOTSTRAP_DETECT_ONLY=1 \
+    FM_BOOTSTRAP_NETWORK=skip PATH="$fakebin:$PATH" "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+  assert_contains "$out" 'MISSING: the Vibe turn-end supervision hook (install: bin/fm-vibe-hook.sh install)' \
+    "a read-only session start must report the unrepaired hook as actionable"
+  assert_contains "$out" "not a regular non-symlink file" "the diagnostic must name the refusal"
+  assert_equals "$(cat "$home/captain-hooks.toml")" "$(cat "$home/.vibe/real.toml")" \
+    "a read-only session start must never write the hook config"
+
+  rm -f "$home/.vibe/hooks.toml"
+  cp "$home/captain-hooks.toml" "$home/.vibe/hooks.toml"
+  # A repair belongs to the session holding this home's lock.
+  printf '%s\n' "$$" >"$home/state/.lock"
+  out=$(env -u VIBE_SESSION -u CLAUDECODE HOME="$home" FM_HOME="$home" FM_BOOTSTRAP_NETWORK=skip \
+    PATH="$fakebin:$PATH" "$ROOT/bin/fm-bootstrap.sh" 2>&1)
+  assert_contains "$out" "BOOTSTRAP_INFO: the Vibe turn-end supervision hook" \
+    "a session start must report the repair it performed"
+  assert_contains "$(cat "$home/.vibe/hooks.toml")" '# BEGIN FIRSTMATE VIBE HOOKS' \
+    "a session start must install the Firstmate region"
+  assert_present "$home/.vibe/fm-firstmate-hook.sh" "a session start must install the receiver"
+  pass "fm-bootstrap: a Vibe session start repairs its supervision hook and reports what it cannot"
+}
+
 fm_test_run \
   test_install_preserves_the_captains_hooks \
   test_install_is_idempotent_and_remove_restores_the_file \
@@ -417,4 +526,7 @@ fm_test_run \
   test_rewaker_records_a_durable_wake_when_delivery_is_never_proved \
   test_stop_terminates_the_rewaker_and_clears_the_channel \
   test_stop_never_ends_another_sessions_delivery \
-  test_rewaker_stands_down_when_the_lock_owner_changes
+  test_rewaker_stands_down_when_the_lock_owner_changes \
+  test_ensure_repairs_a_missing_or_stale_hook \
+  test_ensure_creates_only_inside_an_existing_vibe_home \
+  test_bootstrap_reports_and_repairs_the_vibe_hook

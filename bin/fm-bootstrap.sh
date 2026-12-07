@@ -8,6 +8,10 @@
 #          Lines: "MISSING: <tool> (install: <command>)",
 #                 "OUTDATED: <tool> (installed: <version|unparseable>; requires <floor|capability>; upgrade: <command>)",
 #                 "PRESENTATION_UNAVAILABLE: lavish-axi (requires >=<floor>; install: <command>) - nonvisual work may proceed with plain-text decisions and reports; install or upgrade before using Lavish",
+#                 "MISSING: the Vibe turn-end supervision hook (install:
+#                 bin/fm-vibe-hook.sh install) - <reason>" for a Vibe primary whose
+#                 machine-level hook region is missing, stale, or refused; a repair
+#                 this run performed prints one BOOTSTRAP_INFO line instead,
 #                 "MISSING_MANUAL: <tool> (instructions: <url>)", "NEEDS_GH_AUTH",
 #                 "BACKEND_INVALID: <name> (known: <names>)",
 #                 "STARTUP_MEMORY_BUDGET: invalid config/startup-memory-budget - <reason>",
@@ -1668,6 +1672,40 @@ treehouse_pool_report() {
 # shellcheck source=bin/fm-record-hygiene-lib.sh
 . "$SCRIPT_DIR/fm-record-hygiene-lib.sh"
 
+# vibe_hook_pass: keep a Vibe primary's machine-level supervision hook current.
+#
+# The mechanism is only useful when it is the default, so a Vibe session start
+# repairs its own delivery hook instead of leaving a manual install behind: a
+# firstmate update that changes the registered region or the installed receiver is
+# refreshed here. Never forced - bin/fm-vibe-hook.sh refuses anything it cannot
+# prove safe (symlinked, malformed, partially marked, or foreign config), and that
+# refusal becomes the actionable diagnostic below rather than a silent skip.
+# A session with the lock held by another live session runs bootstrap in
+# FM_BOOTSTRAP_DETECT_ONLY=1, which only checks and never writes; a home with no
+# session lock at all is reported the same way rather than repaired.
+vibe_hook_pass() {  # <harness>
+  local harness=$1 out rc=0
+  [ "$harness" = vibe ] || return 0
+  [ -d "$HOME/.vibe" ] && [ ! -L "$HOME/.vibe" ] || return 0
+  [ -x "$SCRIPT_DIR/fm-vibe-hook.sh" ] || return 0
+  if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" = 1 ] || [ ! -s "$STATE/.lock" ]; then
+    # Read-only, re-emit, and standalone runs report without writing: a
+    # machine-level config change belongs to the session that holds this home's
+    # lock, and every proper session start holds it before this pass runs.
+    out=$("$SCRIPT_DIR/fm-vibe-hook.sh" ensure --check 2>&1) || rc=$?
+  else
+    out=$("$SCRIPT_DIR/fm-vibe-hook.sh" ensure 2>&1) || rc=$?
+  fi
+  if [ "$rc" -eq 0 ]; then
+    [ -z "$out" ] || printf 'BOOTSTRAP_INFO: %s\n' "$out"
+    return 0
+  fi
+  out=$(printf '%s\n' "$out" | tail -1)
+  out=${out#fm-vibe-hook: }
+  printf 'MISSING: the Vibe turn-end supervision hook (install: bin/fm-vibe-hook.sh install) - %s\n' "$out"
+  return 0
+}
+
 detect_local_config() {
   # Opt-in only: without the flag bootstrap reads no Treehouse state.
   [ ! -e "$CONFIG/treehouse-pool-report" ] || treehouse_pool_report
@@ -1792,6 +1830,7 @@ if network_phase; then
   fm_timing_record phase gh-auth "$__fm_timing_stamp"
 fi
 local_phase && detect_local_config
+local_phase && vibe_hook_pass "$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)"
 local_phase && [ -e "$CONFIG/record-hygiene" ] && record_hygiene_report
 
 if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then

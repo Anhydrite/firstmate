@@ -1,7 +1,8 @@
 Mode: Vibe turn-end-hook-owned background rewake.
 
 Vibe delivers no message into an open session by itself: `notification` and `session_end` hooks run in the background with their output ignored, and the installed receiver therefore only arms delivery.
-The delivery channel is the session's own tmux pane, so this mode needs `bin/fm-vibe-hook.sh install` once per machine (it owns one marked region of `$HOME/.vibe/hooks.toml`) and a session running in a tmux pane ([measured facts](../verification/vibe.md)).
+The delivery channel is the session's own tmux pane, so this mode needs the machine-level hook region in `$HOME/.vibe/hooks.toml` and a session running in a tmux pane ([measured facts](../verification/vibe.md)).
+This session's start installs or refreshes that region and its receiver automatically through `bin/fm-bootstrap.sh`, so no manual step is required; `bin/fm-vibe-hook.sh install` performs the same repair by hand, and `bin/fm-vibe-hook.sh ensure --check` reports without writing.
 
 When this session owns supervision and away mode is not active:
 1. Drain first with `bin/fm-wake-drain.sh`.
