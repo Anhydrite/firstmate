@@ -714,6 +714,22 @@ retire_busy_incarnation() {
   fi
 }
 
+# fm_control_pane_agent_exited: 0 when the pane's foreground process is a plain
+# shell, which is positive proof that the agent that used to run there exited on
+# its own (Vibe, like other TUIs, quits at the end of the turn when the model
+# runs its exit command). Such an endpoint is dead for lifecycle purposes: there
+# is no agent to stop and no composer to inspect, so a relaunch may type the
+# launch line back into that shell. Every other shape stays unproven and keeps
+# the strict refusal below.
+fm_control_pane_agent_exited() { # <target>
+  local cmd
+  cmd=$(tmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null) || return 1
+  case "${cmd##*/}" in
+    bash | zsh | sh | dash | ash | ksh | mksh | fish | tcsh | csh) return 0 ;;
+  esac
+  return 1
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -729,6 +745,7 @@ do_exit() {
       ;;
     alive) ;;
     *)
+      fm_control_pane_agent_exited "$T" && { printf 'already-stopped'; return 0; }
       fm_control_absence_recheck_applies "$BACKEND" "$state" \
         || die "task $ID's endpoint reads '$state' rather than a positively classified state; refusing to send a lifecycle command into an unattributed endpoint"
       # `missing` on its own is not a finding about the endpoint: it conflates

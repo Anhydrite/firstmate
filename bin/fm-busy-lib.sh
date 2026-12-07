@@ -60,7 +60,7 @@
 #                    unknown invalidation fm-control writes after a Devin interrupt
 #   fm-recovery      a documented recovery reset after relaunch
 # Classifier-only sources (never written into a record):
-#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
+#   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, vibe-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
 #   kimi-unverified, codex-unverified, capture-failed, no-target,
 #   launch-prompt, launch-auth
@@ -997,6 +997,32 @@ fm_busy_rovo_tail_busy() {
     | grep -qiE "${FM_BUSY_ROVO_REGEX:-Rovo is thinking}"
 }
 
+# fm_busy_vibe_tail_busy: the Vibe-only rendered-tail fallback. Consumes the
+# tail on stdin; 0 when Vibe's verified live-turn signature matches. The Vibe
+# CLI publishes no hook or event stream, so - like Grok and Rovo - it is never
+# armed as a semantic writer (fm_busy_sources_for_harness trusts nothing for
+# vibe) and its rendered tail is the only source. The signature is the
+# interrupt chord the live-turn row carries while the model streams or a tool
+# call runs (`⣾ Generating… (8s Esc/Ctrl+C to interrupt)`); no idle surface
+# draws it, and the rotating spinner frame and elapsed cell are deliberately
+# not matched. FM_BUSY_VIBE_REGEX overrides the signature.
+# Absence of the signature is reported by the caller as unknown, never idle: a
+# long turn can scroll the row out of the captured tail.
+fm_busy_vibe_tail_busy() {
+  grep -v '^[[:space:]]*$' | tail -12 \
+    | grep -qiE "${FM_BUSY_VIBE_REGEX:-Esc/Ctrl\\+C to interrupt}"
+}
+
+# fm_busy_vibe_tail_idle: the Vibe-only settled-turn proof. Consumes the tail on
+# stdin; 0 when the composer renders its bare idle row (a line that is nothing
+# but the `>` prompt glyph, verified live at the end of a finished turn). Any
+# other shape - a composer holding typed text, a dialog, a scrolled pane - is
+# not idle, so the caller keeps reporting unknown rather than guessing.
+fm_busy_vibe_tail_idle() {
+  grep -v '^[[:space:]]*$' | tail -12 \
+    | grep -qxE '[[:space:]]*>[[:space:]]*'
+}
+
 # fm_busy_agy_tail_busy: the AGY-only temporary rendered-tail fallback.
 # Consumes the tail on stdin; 0 when AGY's verified busy signature matches:
 # the `esc to cancel` token in the status row the TUI pins to the bottom of
@@ -1201,9 +1227,11 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
       else
         printf '%s %s' "$r_state" "$r_source"
       fi
-    else
-      printf 'unknown source-mismatch'
+      return 0
     fi
+    # A record whose writer is not trusted for this harness carries no usable
+    # verdict: one adapter's writer can never classify another adapter's task.
+    printf 'unknown source-mismatch'
     return 0
   fi
   case "$out" in
@@ -1261,6 +1289,29 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
         printf 'busy grok-regex'
       else
         printf 'idle grok-regex'
+      fi
+      return 0
+      ;;
+    vibe)
+      if [ -z "$tail40" ]; then
+        if command -v fm_backend_capture >/dev/null 2>&1; then
+          tail40=$(fm_backend_capture "$backend" "$target" 40 2>/dev/null) || {
+            printf 'unknown capture-failed'
+            return 0
+          }
+        else
+          printf 'unknown capture-failed'
+          return 0
+        fi
+      fi
+      # Best-effort, like rovo and muse: the live-turn row can scroll out of
+      # the captured tail, so its absence means can't-tell, never idle.
+      if printf '%s' "$tail40" | fm_busy_vibe_tail_busy; then
+        printf 'busy vibe-regex'
+      elif printf '%s' "$tail40" | fm_busy_vibe_tail_idle; then
+        printf 'idle vibe-regex'
+      else
+        printf 'unknown vibe-regex'
       fi
       return 0
       ;;

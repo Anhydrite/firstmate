@@ -82,12 +82,28 @@ case "$1" in
     ;;
   send-keys)
     shift
-    [ "${1:-}" = "-l" ] && shift
-    [ "${1:-}" = "-t" ] && shift
-    shift || true
-    payload=$*
+    # Accept the flags in any order: -t <target> takes an argument, -l/-H do not.
+    payload=""
+    literal=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -t) shift 2 ;;
+        -l) literal=1; shift ;;
+        -H) shift ;;
+        *) payload="${payload:+$payload }$1"; shift ;;
+      esac
+    done
+    # Only a literal line can be discarded or spliced; a bare key (C-u) is a
+    # keystroke and is never subject to those two faults.
+    [ "$literal" = 1 ] || { printf 'key:%s\n' "$payload" >> "$state/landed"; exit 0; }
     lost=$(cat "$state/lost" 2>/dev/null || echo 0)
     if [ "${lost:-0}" -gt 0 ]; then echo $((lost - 1)) > "$state/lost"; exit 0; fi
+    corrupt=$(cat "$state/corrupt" 2>/dev/null || echo 0)
+    if [ "${corrupt:-0}" -gt 0 ]; then
+      echo $((corrupt - 1)) > "$state/corrupt"
+      printf '4;80t%s\n' "$payload" >> "$state/landed"
+      exit 0
+    fi
     printf '%s\n' "$payload" >> "$state/landed"
     exit 0
     ;;
@@ -113,7 +129,7 @@ spawn_send_key() {
 
 test_helpers_are_extractable() {
   local fn
-  for fn in spawn_pane_live spawn_pane_shell_ready spawn_send_setup_line spawn_send_launch_line; do
+  for fn in spawn_pane_live spawn_pane_shell_ready spawn_typed_line_landed spawn_pane_flush_input spawn_send_setup_line spawn_send_launch_line; do
     [ -n "$(extract "$fn")" ] || fail "bin/fm-spawn.sh no longer defines $fn"
   done
   pass "fm-spawn: the pane-readiness helpers are present for extraction"
@@ -161,6 +177,19 @@ test_discarded_line_is_retried_until_it_lands() {
   pass "fm-spawn: a discarded setup line is retried after Ctrl-U until it lands"
 }
 
+test_terminal_report_is_not_mistaken_for_a_landed_line() {
+  rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"
+  echo 0 > "$STATE_DIR/ready_polls"
+  echo 1 > "$STATE_DIR/corrupt" # the first send splices a terminal report into the line
+  spawn_send_setup_line '@1' 'treehouse get' \
+    || fail "a line whose echo carries a terminal report must be retyped, not accepted"
+  [ "$(grep -c '^text:' "$STATE_DIR/sends")" -ge 2 ] \
+    || fail "the spliced line was accepted as landed instead of being retyped"
+  grep -qx 'treehouse get' "$STATE_DIR/landed" \
+    || fail "the retyped line never reached the pane cleanly"
+  pass "fm-spawn: a terminal report spliced into the input line is retyped, not accepted"
+}
+
 test_unobservable_pane_keeps_the_plain_send() {
   rm -rf "$STATE_DIR"; mkdir -p "$STATE_DIR"
   echo dead > "$STATE_DIR/mode"
@@ -183,12 +212,17 @@ eval "$(extract spawn_pane_live)"
 # shellcheck disable=SC1090
 eval "$(extract spawn_pane_shell_ready)"
 # shellcheck disable=SC1090
+eval "$(extract spawn_typed_line_landed)"
+# shellcheck disable=SC1090
+eval "$(extract spawn_pane_flush_input)"
+# shellcheck disable=SC1090
 eval "$(extract spawn_send_setup_line)"
 # shellcheck disable=SC1090
 eval "$(extract spawn_send_launch_line)"
 
 test_readiness_waits_for_shell_and_prompt
 test_discarded_line_is_retried_until_it_lands
+test_terminal_report_is_not_mistaken_for_a_landed_line
 test_unobservable_pane_keeps_the_plain_send
 
 echo "all fm-spawn-pane-readiness tests passed"

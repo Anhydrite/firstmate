@@ -2580,6 +2580,32 @@ if [ "$RELAUNCH" -eq 1 ]; then
         ;;
     esac
   fi
+  # An endpoint whose pane now runs a plain shell is agent-free by proof: the
+  # TUI exited by itself and left the shell. The pane is reusable, so it reads
+  # as `dead` (rebind not needed) rather than `missing`.
+  # The pane helpers are defined much later in this file (they serve the launch
+  # stage), so the foreground-command probe is inlined here: calling a function
+  # that is not yet defined would silently read as "not a shell" and let a dead
+  # endpoint be refused as ambiguous.
+  if [ "$RELAUNCH_STATE" != dead ] \
+     && RELAUNCH_PANE_CMD=$(tmux display-message -p -t "$RELAUNCH_TARGET" '#{pane_current_command}' 2>/dev/null) \
+     && case "${RELAUNCH_PANE_CMD##*/}" in
+          bash | zsh | sh | dash | ash | ksh | mksh | fish | tcsh | csh) true ;;
+          *) false ;;
+        esac; then
+    RELAUNCH_STATE=dead
+  fi
+  # Vibe quits at the end of a turn and prints its own resume hint
+  # (`To continue this session, run: vibe --resume <id>`). Relaunching with that
+  # id keeps the worker's session and context instead of starting a cold one, so
+  # the relaunched worker remembers the task it was on. The id is read from the
+  # pane the TUI printed it in, never guessed or stored by firstmate.
+  VIBE_RESUME_ID=
+  if [ "$RELAUNCH_STATE" = dead ] \
+     && [ "$(fm_meta_get "$RELAUNCH_META" harness)" = vibe ]; then
+    VIBE_RESUME_ID=$(tmux capture-pane -p -t "$RELAUNCH_TARGET" 2>/dev/null \
+      | sed -n 's/.*vibe --resume \([0-9a-f][0-9a-f]*\).*/\1/p' | tail -1)
+  fi
   case "$RELAUNCH_STATE" in
     dead) ;;
     missing) RELAUNCH_REBIND=1 ;;
@@ -3199,7 +3225,7 @@ launch_template() {
   # foreign harness marker is cleared at this boundary because vibe publishes
   # VIBE_SESSION=1 without scrubbing an inherited CLAUDECODE, so a vibe worker
   # launched from a claude primary must not be read as claude.
-  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION FM_VIBE_HARNESS=vibe __VIBEBIN__ --trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION FM_VIBE_HARNESS=vibe __VIBEBIN__ __VIBERESUME__--trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -5696,7 +5722,7 @@ spawn_pane_shell_ready() { # <target> [timeout-seconds]
     cmd=$(tmux display-message -p -t "$target" '#{pane_current_command}' 2>/dev/null || true)
     case "${cmd##*/}" in
     bash | zsh | sh | dash | ash | ksh | mksh | fish | tcsh | csh)
-      pane=$(tmux capture-pane -p -t "$target" 2>/dev/null || true)
+      pane=$(tmux capture-pane -p -J -t "$target" 2>/dev/null || true)
       [ -z "${pane//[[:space:]]/}" ] || return 0
       ;;
     esac
@@ -5721,6 +5747,62 @@ spawn_pane_live() { # <target>
 # readiness first. A line that never appears in the pane is treated as discarded
 # rather than slow, and retried after Ctrl-U so a partial echo cannot reach the
 # shell as a stray command.
+# True when the pane shows our typed line actually landed, rather than merely
+# containing the probe somewhere. Two failure modes are rejected here that a
+# plain substring test accepts:
+#   - a terminal-report reply such as ESC[8;rows;cols t arriving while readline
+#     owns the pty, which splices its tail into the input line and makes the
+#     shell run `4;80texport FM_HOME=...` (observed live on a host whose prompt
+#     queries the terminal size). The probe still appears in the pane, so the
+#     old check called it landed and every following line inherited the damage;
+#   - for setup lines, stray characters between the prompt and the typed text.
+# <mode> is `strict` for a one-token setup line, whose text must begin right
+# after the prompt, and `lenient` for the long launch line, whose probe sits
+# inside a wrapped command and only needs to be free of injected fragments.
+spawn_typed_line_landed() { # <pane-text> <probe> <strict|lenient>
+  local pane=$1 probe=$2 mode=$3 line rest
+  [ -n "$probe" ] || return 1
+  case "$pane" in *"$probe"*) ;; *) return 1 ;; esac
+  while IFS= read -r line; do
+    # A bare continuation prompt means the line broke a quote: the launch never
+    # ran, whatever the echo shows.
+    case "$line" in '>' | '> ') return 1 ;; esac
+    case "$line" in *"$probe"*) ;; *) continue ;; esac
+    case "$line" in *[0-9]\;[0-9]*t*) continue ;; esac
+    if [ "$mode" = strict ]; then
+      rest=${line##*[\$\#\>] }
+      case "$rest" in "$probe"*) return 0 ;; esac
+      continue
+    fi
+    return 0
+  done <<EOF
+$pane
+EOF
+  return 1
+}
+# Drop any stray input already sitting in the pty before we type. On a host
+# whose login profile makes the shell query the terminal size, the reply
+# (ESC[8;rows;cols t) is read back as if it were typed, so a line sent at that
+# moment becomes `4;80texport FOO=...`. Ctrl-U kills whatever readline has
+# buffered, and a second one catches a reply that arrived during the first.
+spawn_pane_flush_input() { # <target>
+  local tail_text
+  tail_text=$(tmux capture-pane -p -t "$1" 2>/dev/null || true)
+  # A shell left on its secondary prompt (`>` alone on the last row) is holding
+  # an unterminated quote, usually because a terminal-report reply spliced into
+  # a typed line. Ctrl-U only kills one line there and every following line is
+  # swallowed as continuation text, so abort the open construct first.
+  case "$(printf '%s\n' "$tail_text" | sed '/^[[:space:]]*$/d' | tail -1)" in
+  '>' | '> ')
+    tmux send-keys -t "$1" C-c 2>/dev/null || true
+    sleep 0.3
+    ;;
+  esac
+  tmux send-keys -t "$1" C-u 2>/dev/null || true
+  sleep 0.2
+  tmux send-keys -t "$1" C-u 2>/dev/null || true
+  sleep 0.1
+}
 spawn_send_setup_line() { # <target> <text>
   local target=$1 text=$2 probe try deadline pane
   case "$BACKEND" in
@@ -5738,11 +5820,12 @@ spawn_send_setup_line() { # <target> <text>
   probe=${text#"$SPAWN_SHELL_PREFIX"}
   probe=${probe%% *}
   for try in 1 2 3; do
+    spawn_pane_flush_input "$target"
     spawn_send_text_line "$target" "$text"
     deadline=$((SECONDS + 5))
     while [ "$SECONDS" -lt "$deadline" ]; do
-      pane=$(tmux capture-pane -p -t "$target" 2>/dev/null || true)
-      case "$pane" in *"$probe"*) return 0 ;; esac
+      pane=$(tmux capture-pane -p -J -t "$target" 2>/dev/null || true)
+      spawn_typed_line_landed "$pane" "$probe" strict && return 0
       sleep 0.5
     done
     tmux send-keys -t "$target" C-u 2>/dev/null || true
@@ -5777,13 +5860,14 @@ spawn_send_launch_line() { # <target> <text> <probe>
   }
   spawn_pane_shell_ready "$target" 60 || true
   for try in 1 2 3; do
+    spawn_pane_flush_input "$target"
     spawn_send_literal "$target" "$text" || return 1
     sleep 0.3
     spawn_send_key "$target" Enter || return 1
     deadline=$((SECONDS + 6))
     while [ "$SECONDS" -lt "$deadline" ]; do
-      pane=$(tmux capture-pane -p -t "$target" 2>/dev/null || true)
-      case "$pane" in *"$probe"*) return 0 ;; esac
+      pane=$(tmux capture-pane -p -J -t "$target" 2>/dev/null || true)
+      spawn_typed_line_landed "$pane" "$probe" lenient && return 0
       sleep 0.5
     done
     tmux send-keys -t "$target" C-u 2>/dev/null || true
@@ -6758,7 +6842,10 @@ esac
 # The minted gen is embedded into each adapter's wiring so an event from a
 # superseded incarnation is rejected as stale. Grok and rovo stay on their
 # isolated rendered-tail fallbacks and standalone Kimi stays unknown until
-# fm_busy_kimi_verified opens, so none of the three is armed here. Gemini IS
+# fm_busy_kimi_verified opens, so none of those is armed here; Vibe joins them:
+# the CLI publishes no hook or event stream, so an armed record could never be
+# settled and every done gate would stall behind an unknown verdict - its state
+# is read from the rendered tail instead (fm_busy_vibe_tail_busy). Gemini IS
 # armed: its BeforeAgent / AfterAgent / SessionEnd hooks are a verified
 # open-close pair. A secondmate's hooks update this record and do not touch
 # the parent's turn-ended marker; parent turn-end wiring for grok and kimi
@@ -6808,7 +6895,7 @@ BUSY_GEN=
     }
     [ "$RELAUNCH" -ne 1 ] || RELAUNCH_REPLACEMENT_BUSY_GEN=$BUSY_GEN
     ;;
-  gemini | devin | commandcode | polytoken | cortex | kiro | hermes | vibe)
+  gemini | devin | commandcode | polytoken | cortex | kiro | hermes)
     if [ "$RAW_LAUNCH" -eq 0 ]; then
       BUSY_GEN=$("$FM_ROOT/bin/fm-busy-event.sh" arm "$STATE_REAL" "$ID") || {
         echo "error: failed to arm the busy-state contract for $ID" >&2
@@ -7622,10 +7709,15 @@ else
   SPAWN_FRESH_COMMIT_PENDING=1
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
+# local_done_head is owned, not preserved: it names the commit a readiness
+# report was accepted for, and a relaunch starts a NEW incarnation (fresh
+# spawn_gen) whose work must report readiness again. Preserving it made a
+# rebase-then-retry landing refuse forever ("branch differs from the recorded
+# local done head"), because the pin can never move.
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen local_done_head approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7930,6 +8022,10 @@ hermes)
   LAUNCH=${LAUNCH//__HERMESHOOKS__/"$(shell_quote "$STATE_REAL/$ID.hermes-hooks")"}
   ;;
 vibe)
+  VIBE_RESUME_FLAG=
+  [ -z "${VIBE_RESUME_ID:-}" ] \
+    || VIBE_RESUME_FLAG="--resume $(shell_quote "$VIBE_RESUME_ID") "
+  LAUNCH=${LAUNCH//__VIBERESUME__/$VIBE_RESUME_FLAG}
   LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
   ;;
 cortex)

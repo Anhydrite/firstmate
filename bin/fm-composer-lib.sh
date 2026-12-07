@@ -621,6 +621,17 @@ fm_busy_lines_match() {  # [harness]
 FM_COMPOSER_AGENT_PROMPT_GLYPHS=$(printf '%s\n' '❯' '›' '⟩' '→' '❭')
 FM_COMPOSER_SHELL_PROMPT_GLYPHS=$(printf '%s\n' '>' '$' '%' '#')
 
+# fm_composer_agent_glyphs: the AGENT prompt glyph set for the harness in
+# FM_COMPOSER_HARNESS. Vibe draws its agent composer as a bare `>` row (verified
+# live on vibe 3.2.x), and `>` is also in the SHELL set; scoping the extra glyph
+# to harness=vibe keeps every other harness's dead-shell `>` reading `unknown`
+# instead of a false empty agent composer.
+fm_composer_agent_glyphs() {
+  printf '%s\n' "$FM_COMPOSER_AGENT_PROMPT_GLYPHS"
+  [ "${FM_COMPOSER_HARNESS:-}" = vibe ] && printf '%s\n' '>'
+  return 0
+}
+
 # The ONE fleet-wide idle-placeholder set: composer text a harness renders in
 # an EMPTY composer that a plain capture cannot tell from typed text. Grok's
 # bordered placeholder and opencode's left-bar hint (which uses either three
@@ -804,9 +815,7 @@ fm_composer_leading_agent_glyph_var() {  # <out-varname> <content>
     case "$__fmag_text" in
       "$__fmag_glyph"*) printf -v "$__fmag_out" '%s' "$__fmag_glyph"; return 0 ;;
     esac
-  done <<EOF
-$FM_COMPOSER_AGENT_PROMPT_GLYPHS
-EOF
+  done < <(fm_composer_agent_glyphs)
   printf -v "$__fmag_out" '%s' ''
   return 1
 }
@@ -855,13 +864,14 @@ fm_composer_idle_matches() {
 # trimmed with.
 fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [plain_content] [placeholder-position] [styled]
   local bordered=$1 idle_re=${3:-} idle_case=${4:-sensitive} content plain_content glyph=''
-  local placeholder_position=${6:-0} styled=${7:-1} idle_collision=0
+  local placeholder_position=${6:-0} styled=${7:-1} idle_collision=0 agent_glyphs
+  agent_glyphs=$(fm_composer_agent_glyphs)
   content=$2
   fm_composer_normalize_trim_var content
   plain_content=${5:-$2}
   fm_composer_normalize_trim_var plain_content
   if [ "$bordered" != 1 ] && [ -z "$content" ] && [ -n "$plain_content" ]; then
-    if _fm_composer_is_prompt_glyph "$plain_content" "$FM_COMPOSER_AGENT_PROMPT_GLYPHS"; then
+    if _fm_composer_is_prompt_glyph "$plain_content" "$agent_glyphs"; then
       printf 'empty'; return 0
     fi
     # Ghost stripping emptied the row, glyph included. cursor-agent 2026.10.19
@@ -883,7 +893,7 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
     fi
     printf 'unknown'; return 0
   fi
-  if _fm_composer_is_prompt_glyph "$content" "$FM_COMPOSER_AGENT_PROMPT_GLYPHS"; then
+  if _fm_composer_is_prompt_glyph "$content" "$agent_glyphs"; then
     printf 'empty'; return 0
   fi
   if _fm_composer_is_prompt_glyph "$content" "$FM_COMPOSER_SHELL_PROMPT_GLYPHS"; then
@@ -1145,7 +1155,13 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
     # shell glyphs are deliberately not candidates (dead-shell rule). Keep
     # lower shell prompts as staleness evidence for cursorless selection.
     # Pi's cost footer can open with `$0.000`; that is furniture, not a prompt.
-    if [ "$top" -lt 0 ] && fm_composer_leading_shell_glyph_var glyph "$trimmed" \
+    if [ "${FM_COMPOSER_HARNESS:-}" = vibe ] && fm_composer_leading_agent_glyph_var glyph "$trimmed"; then
+      # Vibe's agent composer is a bare `>` row, a glyph the SHELL set also
+      # carries. For this harness the agent reading wins, so the composer is
+      # recognized as a bare agent row instead of being relegated to dead-shell
+      # staleness evidence (which left every Vibe control verb at unknown).
+      FM_COMPOSER_SCAN_BARE_ROW=$row
+    elif [ "$top" -lt 0 ] && fm_composer_leading_shell_glyph_var glyph "$trimmed" \
        && ! _fm_composer_row_is_pi_status "$trimmed" \
        && ! _fm_composer_row_is_cortex_status "$trimmed"; then
       FM_COMPOSER_SCAN_SHELL_ROW=$row
