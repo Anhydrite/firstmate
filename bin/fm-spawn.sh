@@ -5809,7 +5809,7 @@ spawn_pane_flush_input() { # <target>
   sleep 0.1
 }
 spawn_send_setup_line() { # <target> <text>
-  local target=$1 text=$2 probe try deadline pane
+  local target=$1 text=$2 probe deadline pane
   case "$BACKEND" in
   tmux) ;;
   *)
@@ -5824,7 +5824,7 @@ spawn_send_setup_line() { # <target> <text>
   spawn_pane_shell_ready "$target" 30 || true
   probe=${text#"$SPAWN_SHELL_PREFIX"}
   probe=${probe%% *}
-  for try in 1 2 3; do
+  for _ in 1 2 3; do
     spawn_pane_flush_input "$target"
     spawn_send_text_line "$target" "$text"
     deadline=$((SECONDS + 5))
@@ -5847,7 +5847,7 @@ spawn_send_setup_line() { # <target> <text>
 # proof the line reached the shell. A line that never shows up is cleared with
 # Ctrl-U and retyped rather than reported as a launcher failure.
 spawn_send_launch_line() { # <target> <text> <probe>
-  local target=$1 text=$2 probe=$3 try deadline pane
+  local target=$1 text=$2 probe=$3 deadline pane
   case "$BACKEND" in
   tmux) ;;
   *)
@@ -5864,7 +5864,7 @@ spawn_send_launch_line() { # <target> <text> <probe>
     return
   }
   spawn_pane_shell_ready "$target" 60 || true
-  for try in 1 2 3; do
+  for _ in 1 2 3; do
     spawn_pane_flush_input "$target"
     spawn_send_literal "$target" "$text" || return 1
     sleep 0.3
