@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# Mistral Vibe (vibe) primary supervision rewake: deliver a queued Firstmate wake
+# back into an idle Vibe session instead of blocking a turn in a foreground wait.
+#
+# Why this exists: Vibe publishes no channel that injects a user message into an
+# open session. Its event hooks (notification, session_start, session_end) run in
+# the background with their output ignored, its app-server peer channel serves
+# only read/interrupt/pending-callback methods, and `--agent-socket` belongs to
+# headless `-p` runs (docs/verification/vibe.md owns the measured evidence). The
+# one delivery channel Vibe does have is its own terminal: a typed line plus
+# Enter starts a turn, which is exactly how bin/fm-send.sh steers Vibe workers.
+# This script therefore mirrors bin/fm-agy-rewake.sh on that channel: the
+# turn-end hook arms a detached rewaker, the rewaker owns the wait, and an
+# actionable wake arrives in the session as a typed line. The session never holds
+# a turn open while it waits.
+#
+# The wake itself stays durable: state/.wake-queue is the record, and the typed
+# line only asks for a handling turn. If delivery cannot be proved the rewaker
+# appends a durable `check vibe-rewake-delivery` wake so the loss surfaces at the
+# next drain or session start.
+#
+# Usage:
+#   fm-vibe-rewake.sh arm <session-id> [turn_completed|turn_failed]
+#       Called by the installed Vibe hook. Records this session's delivery
+#       channel (its tmux pane, its Vibe session id, its session-lock owner) and
+#       arms one detached rewaker when supervision still has something to
+#       deliver. Does nothing, silently, unless the calling process runs inside
+#       the session that holds this home's session lock.
+#   fm-vibe-rewake.sh stop <session-id>
+#       Called by the installed session_end hook: stands the session's rewaker
+#       down and clears its channel.
+#   fm-vibe-rewake.sh run <session-id> <pane> <lock-pid>
+#       Internal: the detached rewaker started by arm.
+#   fm-vibe-rewake.sh status
+#       Print the recorded channel, the rewaker's liveness, and the pending wake
+#       count. Read-only.
+#
+# The rewaker stands down, stopping only its own tracked child, as soon as the
+# recorded lock owner changes or dies, away mode starts, the channel moves to
+# another session or pane, the pane disappears, or nothing is left to deliver.
+# It delivers at most one wake shape per arming: the exact oldest-queued row and
+# row count it delivered are recorded in the channel, so a turn that ends without
+# acknowledging a wake does not re-wake the session for the same rows.
+# Delivery types the doorbell once into an idle pane and proves it by the turn
+# the typed line starts (Vibe's busy footer); retries (FM_VIBE_REWAKE_SEND_RETRIES,
+# default 3) back off linearly (FM_VIBE_REWAKE_SEND_BACKOFF, default 2s) and are
+# bounded by FM_VIBE_REWAKE_SEND_TIMEOUT, default 15s. Poll cadence is
+# FM_VIBE_REWAKE_POLL, default 2s.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+GRACE=${FM_GUARD_GRACE:-300}
+CHANNEL="$STATE/.vibe-rewake-channel"
+PIDFILE="$STATE/.vibe-rewake.pid"
+LOG="$STATE/.vibe-rewake.log"
+POLL=${FM_VIBE_REWAKE_POLL:-2}
+case "$POLL" in '' | *[!0-9]* | 0) POLL=2 ;; esac
+SEND_RETRIES=${FM_VIBE_REWAKE_SEND_RETRIES:-3}
+case "$SEND_RETRIES" in '' | *[!0-9]* | 0) SEND_RETRIES=3 ;; esac
+SEND_BACKOFF=${FM_VIBE_REWAKE_SEND_BACKOFF:-2}
+case "$SEND_BACKOFF" in '' | *[!0-9]*) SEND_BACKOFF=2 ;; esac
+SEND_TIMEOUT=${FM_VIBE_REWAKE_SEND_TIMEOUT:-15}
+case "$SEND_TIMEOUT" in '' | *[!0-9]* | 0) SEND_TIMEOUT=15 ;; esac
+
+WAKE_TEXT='firstmate: a supervision wake is queued for this home. Run bin/fm-wake-drain.sh, handle every entry it prints, then run the exact WAKE_ACK_REQUIRED --ack-through command. The turn-end hook owns continuity, so do not run bin/fm-watch.sh or bin/fm-watch-arm.sh.'
+
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-supervision-lib.sh
+. "$SCRIPT_DIR/fm-supervision-lib.sh"
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh
+. "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+
+usage() {
+  sed -n '2,/^set -u/p' "${BASH_SOURCE[0]}" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'
+}
+
+log() {
+  printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+# --- channel ------------------------------------------------------------------
+
+valid_session() {
+  case "${1:-}" in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
+  return 0
+}
+
+valid_pane() {
+  case "${1:-}" in '%'*) : ;; *) return 1 ;; esac
+  case "${1#%}" in '' | *[!0-9]*) return 1 ;; esac
+  return 0
+}
+
+channel_get() {  # <key>
+  [ -f "$CHANNEL" ] && [ ! -L "$CHANNEL" ] || return 1
+  awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { exit !found }' "$CHANNEL"
+}
+
+channel_write() {  # <session> <pane> <lock-pid> <delivered>
+  local session=$1 pane=$2 lock_pid=$3 delivered=$4 tmp
+  tmp=$(umask 077; mktemp "$STATE/.vibe-rewake-channel.XXXXXX") || return 1
+  {
+    printf 'session=%s\n' "$session"
+    printf 'pane=%s\n' "$pane"
+    printf 'lock_pid=%s\n' "$lock_pid"
+    printf 'delivered=%s\n' "$delivered"
+  } >"$tmp" || { rm -f "$tmp" 2>/dev/null; return 1; }
+  chmod 0600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$CHANNEL" || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+channel_clear() {  # <session>
+  [ -n "$(channel_get session 2>/dev/null)" ] || return 0
+  [ -z "${1:-}" ] || [ "$(channel_get session 2>/dev/null)" = "$1" ] || return 0
+  rm -f "$CHANNEL" 2>/dev/null || true
+}
+
+lock_pid_now() {
+  cat "$STATE/.lock" 2>/dev/null || true
+}
+
+# --- pidfile ------------------------------------------------------------------
+
+rewaker_pid_matches() {  # <pid> <session> <pane> <lock-pid>
+  local pid=$1
+  fm_pid_alive "$pid" || return 1
+  ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-vibe-rewake\.sh run' || return 1
+  ps -o args= -p "$pid" 2>/dev/null | grep -Fq " $2 $3 $4" || return 1
+}
+
+rewaker_running() {  # <session> <pane> <lock-pid>
+  local pid _session _pane _lock
+  [ -f "$PIDFILE" ] || return 1
+  { read -r pid _session _pane _lock <"$PIDFILE"; } 2>/dev/null || return 1
+  [ "$_session" = "$1" ] && [ "$_pane" = "$2" ] && [ "$_lock" = "$3" ] || return 1
+  fm_pid_alive "$pid" || return 1
+  ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-vibe-rewake\.sh run'
+}
+
+claim_pidfile() {
+  local tmp
+  tmp=$(umask 077; mktemp "$STATE/.vibe-rewake.pid.XXXXXX") || return 1
+  printf '%s %s %s %s\n' "$$" "$RUN_SESSION" "$RUN_PANE" "$RUN_LOCK_PID" >"$tmp" || {
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  }
+  mv -f "$tmp" "$PIDFILE" || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+still_ours_pidfile() {
+  local pid _session _pane _lock
+  { read -r pid _session _pane _lock <"$PIDFILE"; } 2>/dev/null || return 1
+  [ "$pid" = "$$" ] || return 1
+}
+
+release_pidfile() {
+  still_ours_pidfile || return 0
+  rm -f "$PIDFILE" 2>/dev/null || true
+  return 0
+}
+
+# --- delivery -----------------------------------------------------------------
+
+pane_capture() {  # <pane>
+  fm_backend_tmux_capture "$1" 40 2>/dev/null || true
+}
+
+pane_idle() {  # <pane>
+  local capture
+  capture=$(pane_capture "$1")
+  [ -n "$capture" ] || return 1
+  printf '%s\n' "$capture" | fm_busy_vibe_tail_busy && return 1
+  printf '%s\n' "$capture" | fm_busy_vibe_tail_idle
+}
+
+pane_turn_started() {  # <pane>
+  local capture
+  capture=$(pane_capture "$1")
+  [ -n "$capture" ] && printf '%s\n' "$capture" | fm_busy_vibe_tail_busy
+}
+
+# The wake shape a delivery answers: the oldest queued row's sequence and the
+# queue's row count. A redelivery of the same shape is what a handling turn that
+# ended without acknowledging would otherwise repeat forever.
+queue_shape() {
+  [ -s "$FM_WAKE_QUEUE" ] || return 1
+  awk -F '\t' '
+    NR == 1 { oldest = $2 }
+    { rows++ }
+    END {
+      if (rows == 0) exit 1
+      printf "%s:%s\n", oldest, rows
+    }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null
+}
+
+delivery_due() {  # <pane> -> prints the pending shape when a delivery is due
+  local pane=$1 shape delivered
+  shape=$(queue_shape) || return 1
+  delivered=$(channel_get delivered 2>/dev/null) || delivered=
+  [ "$shape" = "$delivered" ] && return 1
+  fm_backend_tmux_target_exists "$pane" || return 1
+  pane_idle "$pane" || return 1
+  printf '%s\n' "$shape"
+}
+
+deliver() {  # <pane> <text> <shape>
+  local pane=$1 text=$2 shape=$3 attempt=0 rc=0 delay waited
+  DELIVER_LAST_RC=0
+  DELIVER_ATTEMPTS=0
+  while [ "$attempt" -lt "$SEND_RETRIES" ]; do
+    attempt=$((attempt + 1))
+    DELIVER_ATTEMPTS=$attempt
+    session_still_ours || { DELIVER_LAST_RC=1; return 1; }
+    # Release the pidfile before typing so the handling turn's own turn-end hook
+    # can start the next cycle immediately, as bin/fm-agy-rewake.sh does.
+    release_pidfile
+    if [ "$attempt" -eq 1 ]; then
+      # Type once. Every later attempt presses Enter only, because a swallowed
+      # Enter leaves our doorbell in the composer and retyping would duplicate it
+      # (the tracked submit-retry contract bin/fm-send.sh documents).
+      fm_backend_tmux_send_text_submit "$pane" "$text" 3 0.25 0.3 >/dev/null 2>&1 || true
+    else
+      fm_backend_send_key tmux "$pane" Enter >/dev/null 2>&1 || true
+    fi
+    waited=0
+    while [ "$waited" -lt "$SEND_TIMEOUT" ]; do
+      if pane_turn_started "$pane"; then
+        channel_write "$RUN_SESSION" "$RUN_PANE" "$RUN_LOCK_PID" "$shape" || true
+        return 0
+      fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+    DELIVER_LAST_RC=$rc
+    log "run: delivery attempt $attempt/$SEND_RETRIES not proven pid=$$"
+    if [ "$attempt" -lt "$SEND_RETRIES" ]; then
+      session_still_ours || return 1
+      delay=$((SEND_BACKOFF * attempt))
+      [ "$delay" -gt 0 ] && sleep "$delay"
+      claim_pidfile || return 1
+      rc=0
+    fi
+  done
+  return 1
+}
+
+record_delivery_failure() {  # <last-rc> <attempts>
+  local last_rc=$1 attempts=$2 notice
+  session_still_ours || return 0
+  notice="vibe wake delivery failed after $attempts attempts (last exit $last_rc) to pane $RUN_PANE; the queued wake is intact, so the next turn end retries; see state/.vibe-rewake.log"
+  log "run: delivery exhausted ($attempts attempts, last rc=$last_rc) pid=$$"
+  fm_wake_append check vibe-rewake-delivery "$notice" >/dev/null 2>&1 || true
+}
+
+# --- lifecycle ----------------------------------------------------------------
+
+RUN_SESSION=
+RUN_PANE=
+RUN_LOCK_PID=
+RUN_LOCK_IDENTITY=
+DELIVER_LAST_RC=0
+DELIVER_ATTEMPTS=0
+
+session_still_ours() {
+  [ "$(channel_get session 2>/dev/null)" = "$RUN_SESSION" ] || return 1
+  [ "$(channel_get pane 2>/dev/null)" = "$RUN_PANE" ] || return 1
+  [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] || return 1
+  fm_session_pid_alive "$RUN_LOCK_PID" || return 1
+  [ "$(fm_session_pid_identity "$RUN_LOCK_PID" 2>/dev/null)" = "$RUN_LOCK_IDENTITY" ] || return 1
+  [ ! -e "$STATE/.afk" ] || return 1
+  fm_supervision_needed "$STATE" "$GRACE" || [ -s "$FM_WAKE_QUEUE" ]
+}
+
+run_cleanup() {
+  release_pidfile
+}
+
+cmd_run() {
+  local shape
+  RUN_SESSION=${1:-}
+  RUN_PANE=${2:-}
+  RUN_LOCK_PID=${3:-}
+  valid_session "$RUN_SESSION" || exit 2
+  valid_pane "$RUN_PANE" || exit 2
+  fm_session_pid_valid "$RUN_LOCK_PID" || exit 2
+  RUN_LOCK_IDENTITY=$(fm_session_pid_identity "$RUN_LOCK_PID" 2>/dev/null) || exit 2
+  [ -n "$RUN_LOCK_IDENTITY" ] || exit 2
+  [ -d "$STATE" ] && [ ! -L "$STATE" ] || exit 2
+  trap run_cleanup EXIT
+  trap 'exit 0' HUP INT TERM
+  claim_pidfile || exit 1
+  log "run: started pid=$$ session=$RUN_SESSION pane=$RUN_PANE lock_pid=$RUN_LOCK_PID"
+  while session_still_ours; do
+    if shape=$(delivery_due "$RUN_PANE"); then
+      if deliver "$RUN_PANE" "$WAKE_TEXT" "$shape"; then
+        log "run: delivered wake shape $shape pid=$$"
+        exit 0
+      fi
+      record_delivery_failure "$DELIVER_LAST_RC" "$DELIVER_ATTEMPTS"
+      exit 0
+    fi
+    sleep "$POLL"
+  done
+  log "run: standing down pid=$$"
+  exit 0
+}
+
+cmd_stop() {
+  local session=${1:-} pid _session current
+  if [ -f "$PIDFILE" ]; then
+    { read -r pid _session _ _ <"$PIDFILE"; } 2>/dev/null || {
+      pid=
+      _session=
+    }
+    # A close only stops the delivery this session owns: another session may
+    # hold this home's rewaker, and it must survive this one's exit.
+    if [ -z "$session" ] || [ -z "${_session:-}" ] || [ "$_session" = "$session" ]; then
+      if [ -n "${pid:-}" ] && fm_pid_alive "$pid" \
+        && ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-vibe-rewake\.sh run'; then
+        kill -TERM "$pid" 2>/dev/null || true
+        log "stop: terminated rewaker pid=$pid session=${session:-unknown}"
+      fi
+      rm -f "$PIDFILE" 2>/dev/null || true
+    fi
+  fi
+  current=$(channel_get session 2>/dev/null) || current=
+  if [ -z "$session" ] || [ -z "$current" ] || [ "$current" = "$session" ]; then
+    channel_clear "$session"
+  fi
+  exit 0
+}
+
+cmd_arm() {
+  local session=${1:-} kind=${2:-turn_completed} pane lock_pid delivered
+  valid_session "$session" || exit 0
+  [ -d "$STATE" ] && [ ! -L "$STATE" ] || exit 0
+  [ ! -e "$STATE/.afk" ] || exit 0
+  fm_session_lock_owned_by_self "$STATE" || exit 0
+  lock_pid=$(lock_pid_now)
+  fm_session_pid_valid "$lock_pid" || exit 0
+  case "$kind" in turn_failed) log "arm: turn_failed session=$session" ;; *) kind=turn_completed ;; esac
+  if [ "$kind" = turn_failed ] \
+    && ! fm_wake_queued_keys check 2>/dev/null | grep -Fx vibe-turn-failed >/dev/null 2>&1; then
+    fm_wake_append check vibe-turn-failed \
+      "check: vibe session $session reported a failed turn; inspect the session before relying on supervision" \
+      >/dev/null 2>&1 || true
+  fi
+  pane=${TMUX_PANE:-}
+  if ! valid_pane "$pane"; then
+    log "arm: no tmux pane in the hook environment; delivery unavailable session=$session"
+    if ! fm_wake_queued_keys check 2>/dev/null | grep -Fx vibe-rewake-channel >/dev/null 2>&1; then
+      fm_wake_append check vibe-rewake-channel \
+        "check: vibe session $session has no tmux pane in its hook environment, so a queued wake cannot be delivered into it; run this session in a tmux pane" \
+        >/dev/null 2>&1 || true
+    fi
+    exit 0
+  fi
+  delivered=
+  if [ "$(channel_get session 2>/dev/null)" = "$session" ] \
+    && [ "$(channel_get pane 2>/dev/null)" = "$pane" ]; then
+    delivered=$(channel_get delivered 2>/dev/null) || delivered=
+  fi
+  channel_write "$session" "$pane" "$lock_pid" "$delivered" || exit 0
+  fm_supervision_needed "$STATE" "$GRACE" || [ -s "$FM_WAKE_QUEUE" ] || exit 0
+  ensure_rewaker "$session" "$pane" "$lock_pid"
+  exit 0
+}
+
+ensure_rewaker() {  # <session> <pane> <lock-pid>
+  local session=$1 pane=$2 lock_pid=$3 i
+  rewaker_running "$session" "$pane" "$lock_pid" && return 0
+  set -m 2>/dev/null || true
+  nohup "$SCRIPT_DIR/fm-vibe-rewake.sh" run "$session" "$pane" "$lock_pid" >>"$LOG" 2>&1 </dev/null &
+  set +m 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    rewaker_running "$session" "$pane" "$lock_pid" && return 0
+    sleep 0.2
+    : "$i"
+  done
+  log "arm: rewaker did not start session=$session"
+  return 1
+}
+
+cmd_status() {
+  local pid _session _pane _lock rows shape
+  if [ -f "$CHANNEL" ]; then
+    printf 'channel: session=%s pane=%s lock_pid=%s delivered=%s\n' \
+      "$(channel_get session 2>/dev/null || printf none)" \
+      "$(channel_get pane 2>/dev/null || printf none)" \
+      "$(channel_get lock_pid 2>/dev/null || printf none)" \
+      "$(channel_get delivered 2>/dev/null || printf none)"
+  else
+    printf 'channel: none\n'
+  fi
+  if [ -f "$PIDFILE" ] && { read -r pid _session _pane _lock <"$PIDFILE"; } 2>/dev/null \
+    && fm_pid_alive "$pid" && ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-vibe-rewake\.sh run'; then
+    printf 'rewaker: running pid=%s session=%s pane=%s\n' "$pid" "$_session" "$_pane"
+  else
+    printf 'rewaker: stopped\n'
+  fi
+  rows=0
+  [ -s "$FM_WAKE_QUEUE" ] && rows=$(wc -l <"$FM_WAKE_QUEUE" 2>/dev/null || printf 0)
+  shape=$(queue_shape 2>/dev/null || printf none)
+  printf 'queue: pending=%s shape=%s\n' "${rows:-0}" "$shape"
+}
+
+COMMAND=${1:-}
+case "$COMMAND" in
+  arm | stop | run | status | -h | --help) ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
+
+if [ "$COMMAND" = arm ] || [ "$COMMAND" = run ]; then
+  # The tmux backend adapter owns every pane command this mechanism runs.
+  if ! fm_backend_source tmux >/dev/null 2>&1; then
+    printf 'fm-vibe-rewake: the tmux backend adapter is unavailable; delivery is impossible\n' >&2
+    # A hook path must never fail loudly: Vibe would show the failure in the session.
+    [ "$COMMAND" = arm ] && exit 0
+    exit 1
+  fi
+fi
+
+case "$COMMAND" in
+  arm) shift; cmd_arm "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  run) shift; cmd_run "$@" ;;
+  status) cmd_status ;;
+  -h | --help) usage ;;
+esac

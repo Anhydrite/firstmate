@@ -39,11 +39,12 @@ $ FM_HOME=<home> bin/fm-lock.sh status -> lock: held by live harness pid 1931709
 Before this adapter existed the same session reported
 `error: cannot locate harness process in ancestry` and ran read-only.
 
-No wake adapter exists: vibe 3.2.0's `vibe config schema` contains no hook key,
-and no event stream is published to a parent process. A vibe primary therefore
-uses the generic bounded foreground wait over `bin/fm-watch.sh`
-(`docs/supervision-protocols/unknown.md`), which is what the unknown-harness
-fallback prescribes; that is also why vibe is not offered as a secondmate.
+The wake adapter is `bin/fm-vibe-rewake.sh`, armed by the `notification` hook that
+`bin/fm-vibe-hook.sh install` registers in `$HOME/.vibe/hooks.toml`; the sections
+below own its measured contract and its end-to-end proof. A primary home
+without that hook install, or running outside a tmux pane, still falls back to
+the generic bounded foreground wait over `bin/fm-watch.sh`
+(`docs/supervision-protocols/unknown.md`).
 
 ## Worker launch, measured end to end
 
@@ -92,8 +93,10 @@ busy (streaming):     ⣾ Generating… (8s Esc/Ctrl+C to interrupt)
 - vibe keeps a sticky prompt row above the composer, so historical prompt text
   stays on screen. That is why nothing here classifies worker state from rendered
   text: only the delivery acknowledgement reads the screen.
-- No hook system, no per-turn event record, no session-id file: a vibe task's
+- No per-turn event record and no session-id file: a vibe task's
   recorded state comes from `fm-spawn`, `fm-interrupt`, and `fm-recovery`.
+  Its live turn boundaries reach firstmate only through the `notification` hook
+  this record measures below, which is not a per-task record.
 - `--worktree` and `--add-dir` are vibe features that firstmate does not use; the
   worktree comes from firstmate's own pool so the isolation contract stays one
   implementation.
@@ -161,3 +164,215 @@ worker, which is the correct behavior and is recorded rather than hidden.
 
 The plan, its task list, and its acceptance table are in
 `docs/plans/2026-12-07-vibe-only-e2e-acceptance-plan.md`.
+
+## Event hooks, measured on 3.2.0 and the 3.2.1 fork
+
+The fork clone `projects/mistral-vibe` (3.2.1) and the installed 3.2.0 carry the
+same hook contract. `vibe/core/hooks/config.py` reads `<project>/.vibe/hooks.toml`
+and then `$VIBE_HOME/hooks.toml`, and `vibe/app_server/_host_hooks.py` fires
+`notification`, `session_start`, and `session_end` from the Host, outside any turn.
+
+Probe hooks written to `/root/.vibe/hooks.toml` recorded their own payload from a
+real session (`vibe --trust --auto-approve` in a tmux pane, vibe 3.2.0):
+
+```
+$ cat /root/firstmate/data/vibe-turnend-hook/notify.log
+1796649511.594780123
+cwd=/tmp/vibeprobe-cwd
+HOME=/root
+MISTRAL_API_KEY=...
+TMUX=/tmp/tmux-0/default,220432,1175
+TMUX_PANE=%1274
+VIBE_APP_SERVER_BIN=/root/.local/share/uv/tools/mistral-vibe/bin/vibe-app-server
+---payload
+{"hook_event_name": "notification", "session_id": "2d5c4327-a3b0-3dc5-4a93-eed444b8d774", "transcript_path": "/root/.vibe/logs/session/unified/2d5c4327-a3b0-3dc5-4a93-eed444b8d774", "cwd": "/tmp/vibeprobe-cwd", "parent_session_id": null, "notification_type": "turn_completed", "message": "Vibe finished its turn", "agent_name": "picovibe"}
+---end
+```
+
+- The payload is one JSON object on stdin, and `hook_event_name` selects the event.
+- `notification` adds `notification_type`, `message`, and `agent_name`, plus
+  `tool_name` only for an approval. `session_start` adds `source`, `agent_name`,
+  and `model`; `session_end` adds `reason` (`exit`, measured on `/exit`).
+- `cwd` is the session's working directory and equals the hook process's `$PWD`.
+- The hook inherits the app-server environment unchanged, so `HOME`, the model
+  credential, `TMUX`, and `TMUX_PANE` are all visible. `VIBE_SESSION` is NOT set
+  for hooks; it marks tool subprocesses only.
+- `match` filters on the event value: `match = "re:turn_completed|turn_failed"`
+  fired on `turn_completed`, the same form the herdr plugin uses for
+  `re:approval_requested|question_asked|turn_failed`.
+- `notification` and `session_end` never block the session. A probe that slept 6 s
+  and exited 7 left the composer idle the whole time and its stdout was dropped;
+  only the failure surfaced as the conversation line
+  `⚠ notification hook 'fm-probe-slow' failed: THIS STDERR MUST BE IGNORED`.
+  A Firstmate hook therefore stays silent and exits 0 on every path.
+- Hooks bind when a session starts, as `vibe/cli-rust/src/hooks/mod.rs` states.
+
+## No message-injection channel, measured
+
+- `vibe/cli-rust/src/server/child.rs` starts the app server with
+  `Stdio::piped()` on stdin, stdout, and stderr, so the client owns the only
+  transport into a session.
+- `vibe/app_server/_turns_in_flight_peers.py` is the per-`VIBE_HOME` loopback peer
+  channel announced in `$VIBE_HOME/active/app-servers/<id>.json`. Its methods are
+  `read`, `interrupt`, `pending_callbacks`, `pending_callback_answer`,
+  `states_changed`, and `held`; none of them submits a prompt.
+- `vibe/cli-rust/src/agent_socket.rs` serves headless runs only: `--agent-socket`
+  refuses anything but `-p`/`--prompt-file`, and refuses `--continue`.
+
+So the only channel that starts a turn in an already-open session is that
+session's terminal, which is the channel `bin/fm-send.sh` already uses for Vibe
+workers (see "Idle, busy, delivery, interrupt").
+
+## Supervision rewake, measured end to end (2026-12-07)
+
+Machine-level install, on the real `$HOME/.vibe/hooks.toml`:
+
+```
+$ printf '# Vibe hooks for this machine.\n' > ~/.vibe/hooks.toml
+$ bin/fm-vibe-hook.sh install ; echo rc=$?
+rc=0
+$ cat ~/.vibe/hooks.toml
+# Vibe hooks for this machine.
+# BEGIN FIRSTMATE VIBE HOOKS
+[[hooks]]
+name = "firstmate-vibe-turn-end"
+type = "notification"
+match = "re:turn_completed|turn_failed"
+command = 'bash "$HOME/.vibe/fm-firstmate-hook.sh"'
+timeout = 5.0
+description = "Arm Firstmate wake delivery when a turn ends, and record a failed turn"
+
+[[hooks]]
+name = "firstmate-vibe-session-end"
+type = "session_end"
+command = 'bash "$HOME/.vibe/fm-firstmate-hook.sh"'
+timeout = 5.0
+description = "Stand Firstmate wake delivery down when this session closes"
+# END FIRSTMATE VIBE HOOKS
+```
+
+A real Vibe 3.2.0 session then ran in its own tmux session, in a probe home with
+one in-flight `state/probe.meta`, and acquired that home's lock from a tool call:
+`state/.lock` = `1623847`, which is its `vibe-app-server` pid.
+
+The first turn ended and the hook armed delivery, with no blocking wait anywhere:
+
+```
+$ cat <probe-home>/state/.vibe-rewake-channel
+session=031f3f87-0252-6ba0-14a5-dcb2ac5e3add
+pane=%1275
+lock_pid=1623847
+delivered=
+$ cat <probe-home>/state/.vibe-rewake.pid
+1650283 031f3f87-0252-6ba0-14a5-dcb2ac5e3add %1275 1623847
+$ tail -1 <probe-home>/state/.vibe-rewake.log
+2026-12-07T13:22:04 run: started pid=1650283 session=031f3f87-... pane=%1275 lock_pid=1623847
+```
+
+A durable wake was appended to that home's queue while the session sat idle:
+
+```
+$ FM_HOME=<probe-home> bash -c '. bin/fm-wake-lib.sh; fm_wake_append check probe-e2e "check: end-to-end probe wake"'
+$ cat <probe-home>/state/.wake-queue
+1796649770	1	check	probe-e2e	check: end-to-end probe wake
+```
+
+Two seconds after the next turn end re-armed it, the rewaker typed the doorbell
+into the idle pane and proved delivery by the turn that line started:
+
+```
+$ tail -2 <probe-home>/state/.vibe-rewake.log
+2026-12-07T13:23:28 run: started pid=1698296 session=031f3f87-... pane=%1275 lock_pid=1623847
+2026-12-07T13:23:30 run: delivered wake shape 1:1 pid=1698296
+$ cat <probe-home>/state/.vibe-rewake-channel
+session=031f3f87-0252-6ba0-14a5-dcb2ac5e3add
+pane=%1275
+lock_pid=1623847
+delivered=1:1
+```
+
+Pane capture of the same moment (the typed line is the wake; the session had been
+idle on its composer):
+
+```
+> reply with the single word ready and stop
+───────────────────────────────────────────────────────────────────────────────
+  ready
+> firstmate: a supervision wake is queued for this home. Run bin/fm-wake-drain.sh, handle every entry it prints, then run the exact WAKE_ACK_REQUIRED
+  --ack-through command. The turn-end hook owns continuity, so do not run bin/fm-watch.sh or bin/fm-watch-arm.sh.
+───────────────────────────────────────────────────────────────────────────────
+⏵ Ran 12 commands, thought (40 lines) · 25s
+
+  Wake drained and acknowledged.
+
+  • Row 1 (check, probe-e2e — "check: end-to-end probe wake") handled: no registered custom check exists for probe-e2e (state/probe-e2e.check.sh
+    absent, only probe.meta), so the row was informational delivery proof — nothing to repair or dispatch.
+  • Watcher-down banner was a supervision warning only; per the wake instruction the turn-end hook owns continuity, so no fm-watch.sh/fm-watch-arm.sh
+    run.
+  • Ran the exact ack bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 1673678.1796649770.ONTJP6 → exit 0; queue empty, marker now
+    acked:handling:1673678.1796649770.ONTJP6.
+```
+
+`state/.wake-queue` was empty afterwards: the wake was delivered, handled, and
+acknowledged without a single foreground wait, and the handling turn's own turn
+end re-armed a fresh rewaker (`run: started pid=1718421 ...`) that kept the
+recorded `delivered=1:1` shape and therefore did not redeliver.
+
+`/exit` in that session exercised the `session_end` hook on the real receiver:
+
+```
+$ tail -1 <probe-home>/state/.vibe-rewake.log
+2026-12-07T13:24:07 stop: terminated rewaker pid=1718421 session=031f3f87-...
+$ cat <probe-home>/state/.vibe-rewake-channel      # gone
+$ cat <probe-home>/state/.vibe-rewake.pid          # gone
+```
+
+A second live run on the committed build repeated the same loop in one scripted
+sequence: `armed: session=16c7f798-... pane=%1277 lock_pid=2401635` at the first
+turn end, one appended wake, `run: delivered wake shape 1:1 pid=2405408` two
+seconds later, the doorbell line visible in the pane, and `state/.wake-queue` back
+to 0 bytes after the session drained and acknowledged it.
+
+## Session-start repair, measured (2026-12-07)
+
+The mechanism is the default rather than a manual install: a Vibe session start runs
+`bin/fm-vibe-hook.sh ensure` (from `bin/fm-bootstrap.sh`, local phase), which
+installs a missing region, refreshes a stale region or receiver, and turns any
+refusal into one actionable line.
+
+Measured with a temporary HOME and a fake `ps` reporting a `vibe-app-server`
+ancestry, so `bin/fm-harness.sh` resolves `vibe`:
+
+```
+$ HOME=<tmp> FM_HOME=<tmp-home> FM_BOOTSTRAP_DETECT_ONLY=1 FM_BOOTSTRAP_NETWORK=skip bin/fm-bootstrap.sh
+MISSING: the Vibe turn-end supervision hook (install: bin/fm-vibe-hook.sh install) - refused: Vibe hooks config is not a regular non-symlink file at <tmp>/.vibe/hooks.toml.
+$ ls -l <tmp>/.vibe/hooks.toml        # still the captain's symlink, untouched
+lrwxrwxrwx ... -> ../real.toml
+
+$ printf '1\n' > <tmp-home>/state/.lock   # the session that holds the home's lock
+$ HOME=<tmp> FM_HOME=<tmp-home> FM_BOOTSTRAP_NETWORK=skip bin/fm-bootstrap.sh
+BOOTSTRAP_INFO: the Vibe turn-end supervision hook in <tmp>/.vibe installed the Firstmate region; installed the hook receiver.
+$ grep -c 'BEGIN FIRSTMATE VIBE HOOKS' <tmp>/.vibe/hooks.toml
+1
+
+$ rm <tmp-home>/state/.lock                 # no session lock: report, never write
+$ HOME=<tmp2> FM_HOME=<tmp-home> FM_BOOTSTRAP_NETWORK=skip bin/fm-bootstrap.sh
+MISSING: the Vibe turn-end supervision hook (install: bin/fm-vibe-hook.sh install) - the Firstmate Vibe hook region is missing from <tmp2>/.vibe/hooks.toml.
+$ grep -c 'BEGIN FIRSTMATE VIBE HOOKS' <tmp2>/.vibe/hooks.toml
+0
+```
+
+`ensure` is silent when the region and receiver are current, so a healthy session
+start prints nothing about the hook. `ensure --check` exits 3 with the reason and
+writes nothing, and that is the mode a lock-refused or standalone run uses, so a
+machine-level config change only ever comes from the session holding that home's
+lock. A stale region (after an update that changes the registered hooks) or a
+stale receiver is refreshed instead, and the captain's own hooks outside the
+marked region stay byte-identical.
+
+`bin/fm-vibe-rewake.sh status` reports the same channel, liveness, and queue shape
+that these captures show, and `tests/fm-vibe-hook.test.sh` pins the installer
+region, `ensure`'s install/refresh/silent/refused outcomes, the session-start
+diagnostic and repair, the receiver's silence and home scoping, one delivery per
+queue shape, the durable `vibe-rewake-delivery` wake on an unproved delivery, and
+the stand-down on a lock-owner change or another session's close.
