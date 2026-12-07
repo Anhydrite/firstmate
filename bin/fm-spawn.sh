@@ -3382,8 +3382,13 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
+# vibe does carry a primary supervision protocol (docs/supervision-protocols/vibe.md,
+# bin/fm-vibe-hook.sh and bin/fm-vibe-rewake.sh), but a secondmate home's launch has
+# no verified registration of those hooks and vibe stays tmux-only, so the secondmate
+# refusal stands on missing secondmate verification rather than on a missing wake
+# protocol.
 if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = vibe ]; }; then
-  echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
+  echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no verified secondmate supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
 
