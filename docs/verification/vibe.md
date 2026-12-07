@@ -120,3 +120,44 @@ commits its file on `fm/<id>`, and appends
 `done [at=...]: ready in branch fm/<id>`.
 `tests/fm-spawn-pane-readiness.test.sh` pins the readiness wait, its deadline,
 the Ctrl-U retry, and the unobservable-pane fallback.
+
+## A whole site rebuilt from typed requests (2026-12-07)
+
+The strongest evidence that the adapter is drivable is not a single spawn but a full
+acceptance run: a Vibe session, used only through typed sentences, rebuilt an empty
+Node shop until the project's own executable spec reported every domain green.
+
+Target: a clone of the shop skeleton at its reset commit, so `routes/` was missing and
+every domain failed with `FAIL server did not start`.
+The session ran with `FM_HOME` on a dedicated test home whose `config/crew-harness`
+reads `vibe`, and every request was typed into the pane by a script that only presses
+keys (`send-keys`), never through `bin/fm-spawn.sh` or `bin/fm-send.sh`.
+That script waits for the bare `>` composer row before typing, proves the typed line
+became a live turn (`Esc/Ctrl+C to interrupt`), and waits for the composer to settle
+again, which is the same pair of signals `bin/fm-busy-lib.sh` classifies on.
+
+Result, measured with `git` and the project's spec, not from the transcript:
+
+```
+$ git -C <clone> rev-list --count main                  -> 122
+$ git -C <clone> rev-list --merges main | wc -l         -> 0
+$ commits not reachable from any refs/heads/fm/*        -> 0
+$ grep -c 'Fast-forward' .git/logs/refs/heads/main      -> 27   (29 updates, 0 non-ff)
+$ git -C <clone> status --porcelain | wc -l             -> 0
+$ node check.js all                                     -> ok all
+```
+
+The reflog is the load-bearing fact: `main` moved 29 times and 27 of those were
+`merge fm/<id>: Fast-forward`, so every commit reached `main` by landing a worker
+branch and nothing was written by the supervising session itself.
+Author identities are not load-bearing here and are not used as proof, because workers
+commit with whatever git identity their worktree has.
+
+Timing, from the replay log: 47 typed turns, 151.8 minutes cumulative, 3 min 12 s mean,
+15 min 46 s for the slowest single request (the orders domain).
+Eight requests settled in three seconds with no worker, because the domain they named
+was already satisfied; the session said so each time rather than spawning a redundant
+worker, which is the correct behavior and is recorded rather than hidden.
+
+The plan, its task list, and its acceptance table are in
+`docs/plans/2026-12-07-vibe-only-e2e-acceptance-plan.md`.
