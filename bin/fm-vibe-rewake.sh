@@ -19,6 +19,29 @@
 # appends a durable `check vibe-rewake-delivery` wake so the loss surfaces at the
 # next drain or session start.
 #
+# CLASSIFICATION. A queued wake only exists because something classified this
+# home's status and pane signals into it, and that classifier is
+# bin/fm-watch.sh. Hook mode forbids the session from holding a turn open on it,
+# so the rewaker owns that work as well: while it waits for something to
+# deliver, it keeps one bin/fm-watch-arm.sh cycle running as its own tracked
+# child, absorbs that child's output into a private file, and never lets the
+# child hold a turn open or write to the session. A cycle that queues an
+# actionable row ends on the row the loop then delivers; a cycle that closes
+# without a wake is restarted at once; a cycle that fails is retried
+# FM_VIBE_REWAKE_WATCH_MAX_FAILS times (default 3) with linear backoff before a
+# durable `check vibe-rewake-watch` wake records the failure, and the next turn
+# end retries. Every actionable watcher close - a signal, stale, check, or
+# heartbeat wake - enqueues its own durable row first, so the queue shape stays
+# the single delivery record and no wake is delivered twice.
+#
+# The cycle is bounded by this process's own lifetime, which is bounded by the
+# session: the rewaker is stopped on delivery, on stand-down, and by the
+# session_end hook. Delivery and every stand-down that still owns the session
+# stop this home's watcher through fm-watch-arm.sh's home-scoped --stop, so no
+# supervision cycle outlives the session that started it, while a stand-down
+# because another lock owner took over only releases this rewaker's own child
+# and leaves the successor's cycle alone.
+#
 # Usage:
 #   fm-vibe-rewake.sh arm <session-id> [turn_completed|turn_failed]
 #       Called by the installed Vibe hook. Records this session's delivery
@@ -30,12 +53,15 @@
 #       Called by the installed session_end hook: stands the session's rewaker
 #       down and clears its channel.
 #   fm-vibe-rewake.sh run <session-id> <pane> <lock-pid>
-#       Internal: the detached rewaker started by arm.
+#       Internal: the detached rewaker started by arm. It owns both halves of
+#       hook-mode supervision while it lives: one tracked watcher cycle that
+#       classifies events into state/.wake-queue, and delivery of the queued
+#       wake into the session's pane.
 #   fm-vibe-rewake.sh status
-#       Print the recorded channel, the rewaker's liveness, and the pending wake
-#       count. Read-only.
+#       Print the recorded channel, the rewaker's liveness, the classification
+#       cycle's liveness, and the pending wake count. Read-only.
 #
-# The rewaker stands down, stopping only its own tracked child, as soon as the
+# The rewaker stands down, stopping its own tracked children, as soon as the
 # recorded lock owner changes or dies, away mode starts, the channel moves to
 # another session or pane, the pane disappears, or nothing is left to deliver.
 # It delivers at most one wake shape per arming: the exact oldest-queued row and
@@ -45,7 +71,10 @@
 # the typed line starts (Vibe's busy footer); retries (FM_VIBE_REWAKE_SEND_RETRIES,
 # default 3) back off linearly (FM_VIBE_REWAKE_SEND_BACKOFF, default 2s) and are
 # bounded by FM_VIBE_REWAKE_SEND_TIMEOUT, default 15s. Poll cadence is
-# FM_VIBE_REWAKE_POLL, default 2s.
+# FM_VIBE_REWAKE_POLL, default 2s; the classification cycle's restart bound is
+# FM_VIBE_REWAKE_WATCH_MAX_FAILS, default 3, with
+# FM_VIBE_REWAKE_WATCH_BACKOFF, default 2s, and the pane is re-tested every
+# FM_VIBE_REWAKE_PANE_CHECK, default 15s.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,6 +93,16 @@ SEND_BACKOFF=${FM_VIBE_REWAKE_SEND_BACKOFF:-2}
 case "$SEND_BACKOFF" in '' | *[!0-9]*) SEND_BACKOFF=2 ;; esac
 SEND_TIMEOUT=${FM_VIBE_REWAKE_SEND_TIMEOUT:-15}
 case "$SEND_TIMEOUT" in '' | *[!0-9]* | 0) SEND_TIMEOUT=15 ;; esac
+WATCH_ARM="$SCRIPT_DIR/fm-watch-arm.sh"
+WATCHFILE="$STATE/.vibe-rewake-watch.pid"
+WATCH_MAX_FAILS=${FM_VIBE_REWAKE_WATCH_MAX_FAILS:-3}
+case "$WATCH_MAX_FAILS" in '' | *[!0-9]* | 0) WATCH_MAX_FAILS=3 ;; esac
+WATCH_BACKOFF=${FM_VIBE_REWAKE_WATCH_BACKOFF:-2}
+case "$WATCH_BACKOFF" in '' | *[!0-9]*) WATCH_BACKOFF=2 ;; esac
+PANE_CHECK_SECS=${FM_VIBE_REWAKE_PANE_CHECK:-15}
+case "$PANE_CHECK_SECS" in '' | *[!0-9]* | 0) PANE_CHECK_SECS=15 ;; esac
+PANE_CHECK_TICKS=$((PANE_CHECK_SECS / POLL))
+[ "$PANE_CHECK_TICKS" -ge 1 ] || PANE_CHECK_TICKS=1
 
 WAKE_TEXT='firstmate: a supervision wake is queued for this home. Run bin/fm-wake-drain.sh, handle every entry it prints, then run the exact WAKE_ACK_REQUIRED --ack-through command. The turn-end hook owns continuity, so do not run bin/fm-watch.sh or bin/fm-watch-arm.sh.'
 
@@ -234,6 +273,9 @@ deliver() {  # <pane> <text> <shape>
     waited=0
     while [ "$waited" -lt "$SEND_TIMEOUT" ]; do
       if pane_turn_started "$pane"; then
+        # A close that landed while this delivery was being proved has already
+        # cleared the channel; recording the shape now would resurrect it.
+        session_still_ours || return 1
         channel_write "$RUN_SESSION" "$RUN_PANE" "$RUN_LOCK_PID" "$shape" || true
         return 0
       fi
@@ -261,6 +303,113 @@ record_delivery_failure() {  # <last-rc> <attempts>
   fm_wake_append check vibe-rewake-delivery "$notice" >/dev/null 2>&1 || true
 }
 
+# --- classification -----------------------------------------------------------
+
+# A cycle this shell started but has not reaped is still ours to stop; a reaped
+# one is gone. fm_pid_alive answers "kill reached it", which stays true for a
+# zombie child until this shell reaps it, so the child's own process state is the
+# honest test here.
+watch_pid_alive() {  # <pid>
+  local st=''
+  [ -n "${1:-}" ] || return 1
+  st=$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')
+  [ -n "$st" ] || return 1
+  case "$st" in Z*) return 1 ;; esac
+  return 0
+}
+
+record_watch_failure() {  # <last line>
+  local last=${1:-} notice
+  session_still_ours || return 0
+  notice="vibe background supervision could not keep a watcher cycle alive ($WATCH_FAILS attempts, last output: ${last:-none}); no supervision event can be classified until the next turn end retries; see state/.vibe-rewake.log"
+  log "run: watcher cycle failed $WATCH_FAILS times, standing down pid=$$"
+  fm_wake_append check vibe-rewake-watch "$notice" >/dev/null 2>&1 || true
+}
+
+start_watch_cycle() {
+  WATCH_OUT=$(umask 077; mktemp "$STATE/.vibe-rewake-watch.XXXXXX") || {
+    WATCH_OUT=
+    return 1
+  }
+  # The arm owns the watcher fork, its startup verification, and the home-scoped
+  # stop this script uses; its output is absorbed here so no cycle can reach the
+  # session or hold a turn open.
+  "$WATCH_ARM" >>"$WATCH_OUT" 2>&1 &
+  WATCH_PID=$!
+  printf '%s %s\n' "$WATCH_PID" "$RUN_SESSION" >"$WATCHFILE" 2>/dev/null || true
+  log "run: watcher cycle started arm=$WATCH_PID pid=$$"
+  return 0
+}
+
+# Stop the tracked cycle. `own` also stops this home's watcher by its recorded
+# identity, which is the only way to be certain nothing is left classifying
+# events for a session that can no longer receive them; `leave` releases only
+# this rewaker's own child, so a successor lock owner keeps its cycle.
+stop_watch_cycle() {  # <own|leave>
+  local mode=$1 pid=${WATCH_PID:-} i=0
+  WATCH_PID=
+  fm_rm_present "$WATCHFILE"
+  if watch_pid_alive "$pid"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    while [ "$i" -lt 50 ] && watch_pid_alive "$pid"; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if watch_pid_alive "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    log "run: watcher cycle arm=$pid stopped ($mode) pid=$$"
+  fi
+  if [ -n "${WATCH_OUT:-}" ]; then
+    rm -f "$WATCH_OUT" 2>/dev/null || true
+    WATCH_OUT=
+  fi
+  if [ "$mode" = own ] && [ -x "$WATCH_ARM" ]; then
+    "$WATCH_ARM" --stop >>"$LOG" 2>&1 || true
+  fi
+  return 0
+}
+
+# Keep exactly one watcher cycle alive and record what it did. A cycle that
+# surfaced an actionable wake enqueued its own durable row before it printed the
+# reason, so the caller's queue check delivers it; a cycle that closed cleanly is
+# restarted at once; a failing one is retried a bounded number of times.
+watch_cycle_maintain() {
+  local out='' last=''
+  if [ -z "$WATCH_PID" ]; then
+    start_watch_cycle
+    return $?
+  fi
+  watch_pid_alive "$WATCH_PID" && return 0
+  # bash reaps its own background child here, so the cycle's verdict is the
+  # output it printed, not an exit status this shell can no longer wait for.
+  out=$(cat "${WATCH_OUT:-/dev/null}" 2>/dev/null || true)
+  rm -f "${WATCH_OUT:-}" 2>/dev/null || true
+  WATCH_OUT=
+  WATCH_PID=
+  last=$(printf '%s\n' "$out" | awk 'NF { line = $0 } END { print line }')
+  if printf '%s\n' "$out" | grep -Eq '^(signal:|stale:|check:|heartbeat)'; then
+    WATCH_FAILS=0
+    log "run: watcher cycle surfaced a queued wake pid=$$"
+    return 0
+  fi
+  if printf '%s\n' "$out" | grep -Eq '^watcher: (started|attached)'; then
+    WATCH_FAILS=0
+    log "run: watcher cycle closed with nothing to surface, restarting pid=$$"
+    start_watch_cycle
+    return $?
+  fi
+  WATCH_FAILS=$((WATCH_FAILS + 1))
+  log "run: watcher cycle closed without a wake (failure $WATCH_FAILS/$WATCH_MAX_FAILS): ${last:-no output}"
+  if [ "$WATCH_FAILS" -ge "$WATCH_MAX_FAILS" ]; then
+    record_watch_failure "$last"
+    return 1
+  fi
+  sleep "$((WATCH_BACKOFF * WATCH_FAILS))"
+  session_still_ours || return 1
+  start_watch_cycle
+}
+
 # --- lifecycle ----------------------------------------------------------------
 
 RUN_SESSION=
@@ -269,6 +418,10 @@ RUN_LOCK_PID=
 RUN_LOCK_IDENTITY=
 DELIVER_LAST_RC=0
 DELIVER_ATTEMPTS=0
+WATCH_PID=
+WATCH_OUT=
+WATCH_FAILS=0
+PANE_TICKS=0
 
 session_still_ours() {
   [ "$(channel_get session 2>/dev/null)" = "$RUN_SESSION" ] || return 1
@@ -281,6 +434,7 @@ session_still_ours() {
 }
 
 run_cleanup() {
+  stop_watch_cycle leave
   release_pidfile
 }
 
@@ -303,19 +457,40 @@ cmd_run() {
     if shape=$(delivery_due "$RUN_PANE"); then
       if deliver "$RUN_PANE" "$WAKE_TEXT" "$shape"; then
         log "run: delivered wake shape $shape pid=$$"
+        stop_watch_cycle own
         exit 0
       fi
       record_delivery_failure "$DELIVER_LAST_RC" "$DELIVER_ATTEMPTS"
+      stop_watch_cycle own
       exit 0
+    fi
+    watch_cycle_maintain || exit 0
+    # A pane that is gone can never receive the doorbell again, so this rewaker
+    # stands its cycle down rather than classifying for a session it cannot
+    # reach. Bounded cadence: a tmux call on every poll is pure overhead.
+    PANE_TICKS=$((PANE_TICKS + 1))
+    if [ "$PANE_TICKS" -ge "$PANE_CHECK_TICKS" ]; then
+      PANE_TICKS=0
+      if ! fm_backend_tmux_target_exists "$RUN_PANE"; then
+        log "run: pane $RUN_PANE is gone, standing down pid=$$"
+        stop_watch_cycle own
+        exit 0
+      fi
     fi
     sleep "$POLL"
   done
   log "run: standing down pid=$$"
+  # A lock that still names this owner means no session can receive a wake any
+  # more (it died, or away mode started), so nothing should keep classifying for
+  # it. A lock naming a successor leaves that successor its own cycle.
+  if [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ]; then
+    stop_watch_cycle own
+  fi
   exit 0
 }
 
 cmd_stop() {
-  local session=${1:-} pid _session current
+  local session=${1:-} pid _session current foreign
   if [ -f "$PIDFILE" ]; then
     { read -r pid _session _ _ <"$PIDFILE"; } 2>/dev/null || {
       pid=
@@ -335,6 +510,26 @@ cmd_stop() {
   current=$(channel_get session 2>/dev/null) || current=
   if [ -z "$session" ] || [ -z "$current" ] || [ "$current" = "$session" ]; then
     channel_clear "$session"
+    # A close also ends the classification cycle this session started: nothing
+    # may keep classifying events for a session that can no longer receive
+    # them. Another session's live rewaker still owns its own cycle, so the
+    # home-scoped stop runs only once no foreign delivery remains.
+    foreign=
+    if [ -f "$PIDFILE" ]; then
+      { read -r pid _session _ <"$PIDFILE"; } 2>/dev/null || _session=
+      if [ -n "${_session:-}" ] && [ -n "$session" ] && [ "$_session" != "$session" ] \
+        && fm_pid_alive "${pid:-}" \
+        && ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-vibe-rewake\.sh run'; then
+        foreign=1
+      fi
+    fi
+    if [ -z "$foreign" ]; then
+      fm_rm_present "$WATCHFILE"
+      if [ -x "$WATCH_ARM" ]; then
+        "$WATCH_ARM" --stop >>"$LOG" 2>&1 || true
+      fi
+      log "stop: stood the classification cycle down session=${session:-unknown}"
+    fi
   fi
   exit 0
 }
@@ -411,6 +606,12 @@ cmd_status() {
   [ -s "$FM_WAKE_QUEUE" ] && rows=$(wc -l <"$FM_WAKE_QUEUE" 2>/dev/null || printf 0)
   shape=$(queue_shape 2>/dev/null || printf none)
   printf 'queue: pending=%s shape=%s\n' "${rows:-0}" "$shape"
+  if [ -f "$WATCHFILE" ] && { read -r pid _session <"$WATCHFILE"; } 2>/dev/null \
+    && watch_pid_alive "$pid"; then
+    printf 'watch: running pid=%s session=%s\n' "$pid" "${_session:-unknown}"
+  else
+    printf 'watch: stopped\n'
+  fi
 }
 
 COMMAND=${1:-}
