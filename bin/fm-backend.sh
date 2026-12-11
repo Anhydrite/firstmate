@@ -538,6 +538,10 @@ fm_backend_validate_spawn() {  # <name>
 #                      on instead of sleeping (fm_backend_has_push).
 #   keys               list: the named keys the adapter can deliver
 #                      (bin/fm-control-lib.sh's fm_control_backend_supports_key).
+#                      Right is declared only where the adapter both delivers it
+#                      and a harness it hosts has a verified use for it: moving
+#                      a startup dialog's selection to its safe choice
+#                      (fm_control_dialog_safe_choice_key, bin/fm-wedge-recover.sh).
 #   state-verified     flag: a recovery-grade agent-state classifier able to
 #                      prove an agent stopped (fm_control_backend_state_verified).
 #   exit               flag: the control plane can stop the agent for `exit`
@@ -561,7 +565,9 @@ fm_backend_capability() {  # <backend> <cap>
   local cap_secondmate cap_remote_secondmate cap_supervisor cap_required_tools
   case "$backend" in
     tmux)
-      cap_visible_capture=yes cap_push=no cap_keys='Escape Enter C-c C-u'
+      # Right: one press moves Vibe's startup update offer off "Update now"
+      # onto "Continue with current version" (verified live, vibe 3.2.2).
+      cap_visible_capture=yes cap_push=no cap_keys='Escape Enter C-c C-u Right'
       cap_state_verified=yes cap_exit=yes cap_relaunch=yes
       cap_secondmate=yes cap_remote_secondmate=no cap_supervisor=yes
       cap_required_tools='tmux treehouse'

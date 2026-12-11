@@ -1,7 +1,9 @@
 # vibe (Mistral Vibe CLI)
 
-Verified on vibe 3.2.0 through a tmux pane on Linux. Crewmate and scout adapter
-only: it has no primary wake adapter and never runs a secondmate.
+Verified on vibe 3.2.0 through a tmux pane on Linux, and re-verified on 3.2.2 for
+the update offer, its safe answer, and the interrupt path (captures in
+`tests/captures/vibe-3.2.2`). Crewmate and scout adapter only: it has no primary
+wake adapter and never runs a secondmate.
 
 ## Identity
 
@@ -36,6 +38,10 @@ env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
 - `--model` takes a model alias from `vibe --help`/`vibe config`; `--thinking`
   takes the shared `low|medium|high|xhigh|max` vocabulary (vibe also accepts
   `off` and per-model levels).
+- `VIBE_ENABLE_UPDATE_CHECKS=false` rides the launch environment. It is read
+  through the `VIBE_*` config env layer and disables the background update
+  check (`cli-rust/src/event_handler.rs spawn_background_update_check`), so no
+  pending version is cached for a later launch to prompt about.
 - The tmux backend only.
 
 ## Idle, busy, and delivery
@@ -54,6 +60,27 @@ env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
 - vibe exposes no hook or event stream, so there is no busy-state adapter and a
   task's state comes from the `fm-spawn`/`fm-interrupt`/`fm-recovery` records
   plus that rendered acknowledgement.
+
+## Startup update offer
+
+- When the update cache holds a version above the installed one, vibe draws a
+  pre-TUI dialog before the config is read: `A new Vibe release is available`,
+  the `3.2.2 → 3.3.0` pair, and the two chips ` Update now ` / ` Continue with
+  current version `. It draws once and never repaints, so an unanswered offer
+  reads as an ordinary idle pane and the session never starts.
+- Because the gate is the previous run's cached config, `VIBE_ENABLE_UPDATE_CHECKS=false`
+  cannot suppress an offer that is already cached; it only stops new ones being
+  cached. The offer is recognized as `Vibe update prompt` by
+  `bin/fm-composer-lib.sh` (`_fm_composer_plain_blocking_dialog`).
+- `Left`/`Right` swap the selection, which starts on "Update now", and `Enter`
+  confirms. One `Right` then `Enter` selects "Continue with current version";
+  verified live on 3.2.2, where the TUI then started and the installed version
+  stayed `3.2.2`. `Escape` does nothing here and `Ctrl+C`/`Ctrl+Q` quit vibe.
+- The selection bar is carried only by styling (a background SGR on the
+  selected chip), and no backend adapter exposes a styled read, so the recovery
+  in `bin/fm-wedge-recover.sh` bounds this by construction instead: one
+  selection move per episode, never `Enter` unless the dialog is still waiting
+  for a choice, and `Update now` is never chosen.
 
 ## Control
 
