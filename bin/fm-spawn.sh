@@ -3225,7 +3225,15 @@ launch_template() {
   # foreign harness marker is cleared at this boundary because vibe publishes
   # VIBE_SESSION=1 without scrubbing an inherited CLAUDECODE, so a vibe worker
   # launched from a claude primary must not be read as claude.
-  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION FM_VIBE_HARNESS=vibe __VIBEBIN__ __VIBERESUME__--trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  # VIBE_ENABLE_UPDATE_CHECKS=false is the one launch-time suppression of
+  # vibe's pre-TUI update offer: with it the background update check never runs
+  # (cli-rust/src/event_handler.rs spawn_background_update_check), so no pending
+  # version is ever cached for the next launch to prompt about. It cannot
+  # suppress an offer a previous run already cached - that startup dialog is
+  # rendered before the config is read - so bin/fm-wedge-recover.sh answers
+  # such an offer instead, and only ever with Continue (bin/fm-control-lib.sh
+  # fm_control_dialog_safe_choice_key).
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION VIBE_ENABLE_UPDATE_CHECKS=false FM_VIBE_HARNESS=vibe __VIBEBIN__ __VIBERESUME__--trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded

@@ -260,6 +260,24 @@ fm_control_interrupt_clear_key() {  # <harness>
   esac
 }
 
+# The key that moves a startup dialog's selection to the SAFE choice, or
+# nothing when the adapter has no verified one. This exists for exactly one
+# dialog: Vibe's update offer, which the harness renders before it owns the
+# screen and which starts on "Update now". Left/Right is the documented
+# navigation it prints (`←→ navigate  Enter select`), and one press moves the
+# bar to "Continue with current version" - verified live on vibe 3.2.2, where
+# Right then Enter started the TUI and left the installed version untouched.
+# Nothing else is ever chosen by this table: an unrequested upgrade would swap
+# the binary under the work in flight. The recovery sends this key at most once
+# per episode and never presses Enter unless the dialog is still waiting for a
+# choice (bin/fm-wedge-recover.sh).
+fm_control_dialog_safe_choice_key() {  # <harness>
+  case "${1-}" in
+    vibe) printf 'Right' ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_control_interrupt_ack_source() {  # <harness>
   case "${1-}" in
     muse) printf 'muse-session-terminal' ;;

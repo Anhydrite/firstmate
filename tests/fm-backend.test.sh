@@ -955,7 +955,8 @@ test_backend_capability_table_matches_prior_name_lists() {
       if [ "$want" = yes ]; then expect_code 0 "$rc" "fm_backend_capable $backend $cap"; else expect_code 1 "$rc" "fm_backend_capable $backend $cap"; fi
     done
     case "$backend" in
-      tmux|herdr|zellij|cmux|paseo|rex|tern|hc) keys='Escape Enter C-c C-u' ;;
+      tmux) keys='Escape Enter C-c C-u Right' ;;
+      herdr|zellij|cmux|paseo|rex|tern|hc) keys='Escape Enter C-c C-u' ;;
       orca) keys='Enter C-c' ;;
       t3code) keys='Escape Enter C-c' ;;
       *) fail "no prior key list for known backend $backend" ;;
@@ -975,7 +976,7 @@ test_backend_capability_table_matches_prior_name_lists() {
     esac
     got=$(fm_backend_capability "$backend" keys) || fail "fm_backend_capability refused $backend keys"
     [ "$got" = "$keys" ] || fail "$backend keys should be '$keys', got '$got'"
-    for cap in Escape Enter C-c C-u; do
+    for cap in Escape Enter C-c C-u Right; do
       rc=0
       fm_backend_capable "$backend" keys "$cap" || rc=$?
       if fm_backend_list_contains "$keys" "$cap"; then expect_code 0 "$rc" "$backend keys $cap"; else expect_code 1 "$rc" "$backend keys $cap"; fi

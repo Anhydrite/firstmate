@@ -1,0 +1,43 @@
+
+⢔⡢⡀    ⡔⢄⠔⡄   Mistral Vibe v3.2.2
+ ⢸⠸⣀⡔⢉⠱⣃⡐⣔⡣   DeepSeek V4.1 Flash (Mistral Hosted)[low] · Pro
+  ⠉⠒⠣⠤⠵⠤⠬⠮⠆   Type /help for more information
+
+┌─ Warnings ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ • Shift+Enter sends the prompt in tmux.                                                                                                             │
+│   For a new line, add to ~/.tmux.conf, then restart tmux and Vibe:                                                                                  │
+│   set -as terminal-features '*:extkeys'                                                                                                             │
+│   Until then, Ctrl+J starts a new line. Ctrl+X then h hides tmux warnings.                                                                          │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                ⌕ search
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Switch to Mistral account sign-in                                                                                                                     │
+│                                                                                                                                                       │
+│ Personal Vibe API keys are being deprecated. Sign in to unlock remote control and upcoming features.                                                  │
+│                                                                                                                                                       │
+│  Switch now — Sign in with your browser or device code                                                                                                │
+│                                                                                                                                                       │
+│ Enter select  Esc later                                                                                                                               │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+/tmp/vibe-probe                                                          DeepSeek V4.1 Flash (Mistral Hosted)[low] · usage ▉      14% · ctx        0/400k

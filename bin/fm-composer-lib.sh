@@ -2268,6 +2268,7 @@ EOF
 _fm_composer_dialog_candidate() {  # <plain-screen>
   case "$1" in
     *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*) return 0 ;;
+    *'A new Vibe release is available'*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -2303,10 +2304,19 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
     event == 1 && /^[ \t]*› \[!\][ \t]+[0-9]+[ \t]+/ { event = 2 }
     event == 2 && /^[ \t]*Trust[ \t]+.*review required[ \t\r]*$/ { event = 3 }
 
+    # Vibe 3.2.2 startup update offer: `A new Vibe release is available`, the
+    # version pair, then the two chips on one row, with the selected one on the
+    # cursor bar. Both of its own rows are required, so a transcript quoting one
+    # line is not a dialog - and the borders keep ordinary worker output out.
+    /^[ \t]*│[ \t]*A new Vibe release is available[ \t]*│[ \t\r]*$/ { vibe_title = 1 }
+    /^[ \t]*│[ \t]*Update now[ \t]+Continue with current version[ \t]*│[ \t\r]*$/ { vibe_options = 1 }
+
     /[^ \t\r]/ { last = $0 }
     END {
       if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
         printf "%s", "Claude background-task exit picker"
+      else if (vibe_title && vibe_options)
+        printf "%s", "Vibe update prompt"
       else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
         printf "%s", "Codex hook review picker"
       else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
