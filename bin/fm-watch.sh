@@ -125,6 +125,24 @@
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
 #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
 #                          delivery-attempt, busy-deferral, and unavailable-endpoint policy
+#                          Before either of the two escalations above, an unread
+#                          instruction plus a pane that has not advanced for
+#                          FM_WEDGE_RECOVER_SECS is handed to the bounded
+#                          recovery (bin/fm-wedge-recover.sh): one interrupt
+#                          through the harness adapter, the adapter's
+#                          composer-clear key, then the ordinary doorbell again.
+#                          It acts at most once per episode, never on a
+#                          progressing pane, never while the worker shows
+#                          legitimate work (a running validation step, a
+#                          declared wait, a worktree written since the freeze),
+#                          and never on an adapter without a verified
+#                          interrupt; its verdict and reason land in
+#                          state/<id>.recovery, and a recovered worker appends
+#                          the ordinary `working:` status line.
+#                          A dialog listed by bin/fm-wedge-recover-lib.sh as one
+#                          the recovery may answer (Vibe's startup update
+#                          offer) is answered on sight under the same guards,
+#                          always with "Continue with current version".
 #   check: <script>: <out> authenticated check output, always actionable
 #   check: open decision overdue: <task> key=<key> age=<seconds>s
 #                          opt-in config/open-decision-reminders record-age
@@ -314,6 +332,13 @@ WATCH_HOME_EXISTED=0
 # attended and the afk session; bin/fm-afk-contract.sh owns its schema and its
 # away-or-quiet reading, which is all this watcher reads (away_record_present
 # below).
+# Bounded wedge recovery: bin/fm-wedge-recover-lib.sh owns the policy (one
+# recovery per episode, never on a progressing pane, never during legitimate
+# work, never on an adapter that cannot do it) and the task-state trace;
+# bin/fm-wedge-recover.sh owns the gesture. This watcher supplies the pane
+# progress tracking, the work-evidence verdict, and the two triggers.
+# shellcheck source=bin/fm-wedge-recover-lib.sh
+. "$SCRIPT_DIR/fm-wedge-recover-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 # Persistent-secondmate endpoint liveness: the shared probe/relaunch library is
@@ -750,6 +775,16 @@ inbox_steer_check() {  # <window> <task>
       ;;
     escalate)
       reason=${reason:-"stale: $w (unread firstmate instruction: $rec still unhandled after $count doorbell delivery attempts with an idle pane; inspect the worker)"}
+      # The bounded recovery is what turns this escalation into an action: an
+      # unread instruction plus a pane that has not advanced for the recovery
+      # bound is a frozen turn, not a lost message, and only the control plane
+      # can release it. One recovery per episode, through the adapter tables.
+      if [ -f "$rec" ] && wedge_recover_attempt "$w" "$task" long-turn "$tail40" "$rec"; then
+        fm_task_inbox_clear_busy "$STATE" "$task" || true
+        fm_task_inbox_clear_retry "$STATE" "$task" "$rec" || true
+        triage_log "wedge recovery: recovered a frozen turn for $task, ${rec##*/} rung again"
+        return 0
+      fi
       if [ ! -d "${rec%/*}" ] || [ ! -f "$rec" ]; then
         fm_task_inbox_due_action "$STATE" "$task" >/dev/null || true
         return 0
@@ -762,6 +797,40 @@ inbox_steer_check() {  # <window> <task>
       wake "$reason"
       ;;
   esac
+}
+
+# wedge_recover_attempt: the watcher's half of the bounded recovery, called
+# from the two places a freeze is visible. It owns nothing but the evidence a
+# live poll holds - the pane's progress identity, and whether legitimate work
+# is under way - and hands the gesture to bin/fm-wedge-recover.sh, which owns
+# the policy verdict, the adapter keys, and the task-state trace.
+#
+# The work-evidence verdict is this half's job because every reader it needs
+# already lives here: a crew the state reader calls provably working (a
+# running validation step, a live pane), a declared external wait, or a
+# worktree written since the freeze began. A long compilation or a test suite
+# is exactly that evidence, so it is never interrupted. 0 only when the
+# gesture reported `recovered`, so the caller can stop escalating.
+wedge_recover_attempt() {  # <window> <task> <condition> <tail40> [instruction-record]
+  local w=$1 task=$2 cond=$3 tail40=$4 rec=${5-} key ph idle we=0 crew_line verdict
+  local -a args
+  [ -n "$task" ] || return 1
+  key=$(window_key "$w")
+  ph=$(printf '%s\n' "$tail40" | fm_wedge_recover_progress_hash)
+  idle=$(fm_wedge_recover_track "$STATE" "$key" "$ph")
+  crew_line=$("$FM_CREW_STATE_BIN" "$task" 2>/dev/null) || crew_line=
+  [ "$(crew_absorb_class "$task" "$crew_line")" = working ] && we=1
+  status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")" && we=1
+  crew_worktree_written_since "$task" "$STATE" "$(fm_wedge_recover_progress_since "$STATE" "$key")" && we=1
+  args=(--condition "$cond" --window "$w" --pane-idle-secs "$idle")
+  [ -z "$rec" ] || args+=(--instruction "$rec")
+  [ "$we" -eq 1 ] && args+=(--work-evidence)
+  verdict=$(FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-wedge-recover.sh" "$task" "${args[@]}" 2>/dev/null | head -1)
+  triage_log "wedge recovery ($cond) for $task: ${verdict:-no-verdict}"
+  case "$verdict" in
+    recovered:*) return 0 ;;
+  esac
+  return 1
 }
 
 # 0 (benign/absorb) if EVERY task in a no-verb "signal:" wake has positive work
@@ -4967,6 +5036,15 @@ EOF
     # poll already takes, and a miss drops a name the away daemon saved.
     dialog=$(fm_composer_blocking_dialog "$tail40") || dialog=
     [ -n "$dialog" ] || clear_dialog_suffix "$task"
+    # A dialog this recovery may answer is acted on as soon as it is on screen.
+    # It is drawn once and never repaints, so the stale backbone would only
+    # ever report it as ordinary quiet and the worker would never start. The
+    # recovery bound still applies: the pane must have stood still for it.
+    if [ -n "$task" ] && fm_wedge_recover_dialog_condition "$dialog" &&
+       wedge_recover_attempt "$w" "$task" update-dialog "$tail40"; then
+      triage_log "wedge recovery: answered the $dialog on $w, so the session can start"
+      continue
+    fi
     h=$(printf '%s' "$tail40" | hash_pane)
     hf="$STATE/.hash-$key"
     cf="$STATE/.count-$key"
