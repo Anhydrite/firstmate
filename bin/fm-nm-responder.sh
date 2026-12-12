@@ -25,8 +25,9 @@
 #   - only a `review` or `document` gate is answered; a gate at any other step,
 #     such as `test`, is left for its owner;
 #   - a gate carrying an `ask-user` finding is left parked for a human;
-#   - while a live verified session holds this home's session lock, its own
-#     session owns every gate and the responder does nothing;
+#   - it answers a crew-owned task's review or document gate when no ask-user
+#     answer is owed: this home's armed responder is the unattended answerer, so
+#     a worker that is gone or blocked cannot strand the run;
 #   - a review or document gate holding an `error` or `critical` finding is
 #     answered with `--action fix --findings <all shown ids>`, so a blocking
 #     defect is repaired rather than accepted;
@@ -47,8 +48,6 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
-# shellcheck source=bin/fm-session-lock-lib.sh
-. "$SCRIPT_DIR/fm-session-lock-lib.sh"
 interval_file="$FM_HOME/config/nm-responder-interval"
 interval=90
 [ -r "$interval_file" ] && interval=$(tr -dc '0-9' < "$interval_file" 2>/dev/null || echo 90)
@@ -88,10 +87,7 @@ claim_pidfile() {
     fi
     sleep 0.1
   done
-  if [ "$have_lock" -eq 0 ]; then
-    rm -rf "$lock"
-    mkdir "$lock" 2>/dev/null || return 1
-  fi
+  [ "$have_lock" -eq 1 ] || return 1
   printf '%s\n' "$$" > "$lock/pid" || { rm -rf "$lock"; return 1; }
   if pid=$(responder_pid) && [ "$pid" != "$$" ]; then
     rm -rf "$lock"
@@ -264,8 +260,6 @@ one_cycle() {
   local meta id tree st rows ids errs ask run_id step caps can_run can_step
   local pids='' pid
   local -a respond_args
-  fm_session_lock_inspect "$FM_HOME/state"
-  [ "$FM_LOCK_INSPECT_STATE" = held ] && return 0
   for meta in "$FM_HOME"/state/*.meta; do
     [ -r "$meta" ] || continue
     id=$(basename "$meta" .meta)
