@@ -42,6 +42,12 @@
 # `state/night-responder.log`. Lock: `state/.night-responder.pid`, so a second
 # arm cannot double-answer one gate.
 set -u
+usage() { sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'; }
+case "${1:-status}" in
+  start|stop|status|once|run) ;;
+  -h|--help|help) usage; exit 0 ;;
+  *) echo "nm-responder: unknown action $1" >&2; usage >&2; exit 2 ;;
+esac
 : "${FM_HOME:?FM_HOME must be set explicitly}"
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bin/fm-nm-run-lib.sh
@@ -56,8 +62,6 @@ interval=90
 [ -n "${interval:-}" ] && [ "$interval" -ge 15 ] 2>/dev/null || interval=90
 pidf="$state_dir/.night-responder.pid"
 log="$state_dir/night-responder.log"
-
-usage() { sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'; }
 
 pid_matches() {  # <pid>
   local pid=${1:-}

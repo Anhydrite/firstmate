@@ -1081,6 +1081,7 @@ An existing ledger is left untouched while recording is disabled.
 ## Night responder interval (config/nm-responder-interval)
 
 The optional local, gitignored `config/nm-responder-interval` file sets how often this home's armed [`bin/fm-nm-responder.sh`](../bin/fm-nm-responder.sh) scans its live task copies for a parked no-mistakes review or document gate.
+Every non-read-only session start arms this responder, so a background process answers review and document gates by default; `fm-nm-responder.sh stop` disarms it only until the next session start.
 It reads decimal digits only; a value below 15 seconds or an unreadable file falls back to the 90-second default.
 The responder writes its pidfile to `state/.night-responder.pid` and its cycle log to `state/night-responder.log`, and `FM_STATE_OVERRIDE` or `FM_CONFIG_OVERRIDE` selects an alternate state or config directory exactly as for other home scripts.
 It leaves ask-user and test gates for their owners.
