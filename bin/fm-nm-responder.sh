@@ -192,6 +192,10 @@ gate_findings() {  # <toon-output>
       if (actidx > maxi) maxi = actidx
       ncols = split(cols, parts, ",")
       if (ncols < maxi) { bad = 1; exit }
+      for (i = 1; i <= maxi; i++) {
+        name = unquote(parts[i])
+        if (name != "id" && name != "severity" && name != "file" && name != "line" && name != "action") { bad = 1; exit }
+      }
       match(header, /[^ \t]/)
       hdrind = RSTART - 1
       inblock = 1; seen = 0
@@ -204,7 +208,7 @@ gate_findings() {  # <toon-output>
       if (RSTART - 1 <= hdrind) { inblock = 0; next }
       seen++
       n = splitrow($0, f)
-      if (n != ncols) { bad = 1; exit }
+      if (n < maxi) { bad = 1; exit }
       print unquote(f[ididx]) "\t" unquote(f[sevidx]) "\t" unquote(f[actidx])
       if (seen + 0 >= count + 0) { done = 1; exit }
     }
@@ -395,6 +399,7 @@ case "${1:-status}" in
     trap run_cleanup EXIT
     trap 'run_cleanup; exit 0' HUP INT TERM
     while :; do
+      [ -d "$FM_HOME" ] && [ -d "$state_dir" ] || exit 0
       one_cycle
       sleep "$interval" &
       SLEEP_PID=$!
