@@ -798,6 +798,14 @@ else
   printf '(silent - all good)\n'
 fi
 
+# A validation step that parks with a finding waits for a human answer, and a
+# home with nothing answering it idles that task for hours. Arm the parked-gate
+# responder once per session; it is idempotent, home-scoped, and answers only a
+# gate the pipeline itself reports as parked.
+if [ "$READ_ONLY" -eq 0 ]; then
+  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-responder.sh" start >/dev/null 2>&1 || true
+fi
+
 # --- 3. wake-drain ---------------------------------------------------------
 # The inactive-outcome startup scan runs in the deferred worker launched above,
 # where its potentially slow current-state reads cannot block this digest. It
