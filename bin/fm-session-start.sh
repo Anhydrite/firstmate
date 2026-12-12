@@ -803,7 +803,8 @@ fi
 # responder once per session; it is idempotent, home-scoped, and answers only a
 # gate the pipeline itself reports as parked.
 if [ "$READ_ONLY" -eq 0 ]; then
-  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-nm-responder.sh" start >/dev/null 2>&1 || true
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-nm-responder.sh" start >/dev/null 2>&1 || true
 fi
 
 # --- 3. wake-drain ---------------------------------------------------------

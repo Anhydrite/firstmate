@@ -48,14 +48,16 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
-interval_file="$FM_HOME/config/nm-responder-interval"
+state_dir=${FM_STATE_OVERRIDE:-$FM_HOME/state}
+config_dir=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+interval_file="$config_dir/nm-responder-interval"
 interval=90
 [ -r "$interval_file" ] && interval=$(tr -dc '0-9' < "$interval_file" 2>/dev/null || echo 90)
 [ -n "${interval:-}" ] && [ "$interval" -ge 15 ] 2>/dev/null || interval=90
-pidf="$FM_HOME/state/.night-responder.pid"
-log="$FM_HOME/state/night-responder.log"
+pidf="$state_dir/.night-responder.pid"
+log="$state_dir/night-responder.log"
 
-usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -u/p' "$0" | sed -e '/^set -u/d' -e 's/^# \{0,1\}//'; }
 
 pid_matches() {  # <pid>
   local pid=${1:-}
@@ -105,7 +107,7 @@ claim_pidfile() {
     rm -rf "$lock"
     return 1
   fi
-  tmp=$(umask 077; mktemp "$FM_HOME/state/.night-responder.pid.XXXXXX") || { rm -rf "$lock"; return 1; }
+  tmp=$(umask 077; mktemp "$state_dir/.night-responder.pid.XXXXXX") || { rm -rf "$lock"; return 1; }
   printf '%s\n' "$$" > "$tmp" || { rm -f "$tmp"; rm -rf "$lock"; return 1; }
   mv -f "$tmp" "$pidf" || { rm -f "$tmp"; rm -rf "$lock"; return 1; }
   rm -rf "$lock"
@@ -279,10 +281,10 @@ one_cycle() {
   local meta id tree st rows ids errs ask run_id step caps can_run can_step
   local pids='' pid
   local -a respond_args
-  for meta in "$FM_HOME"/state/*.meta; do
+  for meta in "$state_dir"/*.meta; do
     [ -r "$meta" ] || continue
     id=$(basename "$meta" .meta)
-    tree=$(sed -n 's/^worktree=//p' "$meta" | head -1)
+    tree=$(sed -n 's/^worktree=//p' "$meta" | tail -1)
     [ -n "$tree" ] && [ -d "$tree" ] || continue
     st=$(nm_run "$tree" 25 axi status 2>&1) || continue
     fm_nm_run_is_parked "$st" || continue
@@ -343,9 +345,10 @@ case "${1:-status}" in
     if pid=$(responder_pid); then
       echo "nm-responder: already armed (pid $pid)"; exit 0
     fi
-    mkdir -p "$FM_HOME/state"
+    mkdir -p "$state_dir"
     set -m 2>/dev/null || true
-    nohup "$SCRIPT_DIR/fm-nm-responder.sh" run "$FM_HOME/" </dev/null >> "$log" 2>&1 &
+    FM_STATE_OVERRIDE="$state_dir" FM_CONFIG_OVERRIDE="$config_dir" \
+      nohup "$SCRIPT_DIR/fm-nm-responder.sh" run "$FM_HOME/" </dev/null >> "$log" 2>&1 &
     child=$!
     set +m 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -376,7 +379,12 @@ case "${1:-status}" in
       echo "nm-responder: armed (pid $pid, every ${interval}s)"
     else echo "nm-responder: not armed"; fi
     [ -r "$log" ] && tail -5 "$log";;
-  once) one_cycle;;
+  once)
+    if pid=$(responder_pid); then
+      echo "nm-responder: already armed (pid $pid); not starting a second cycle" >&2
+      exit 1
+    fi
+    one_cycle;;
   run)
     claim_pidfile || { echo "nm-responder: could not claim $pidf" >&2; exit 1; }
     run_cleanup() {

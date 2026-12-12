@@ -1078,6 +1078,13 @@ The optional local, gitignored `config/pipeline-spend` presence flag opts this h
 When the flag is absent, teardown skips recording and the recorder exits before reading task metadata, no-mistakes state, or the spend ledger.
 An existing ledger is left untouched while recording is disabled.
 
+## Night responder interval (config/nm-responder-interval)
+
+The optional local, gitignored `config/nm-responder-interval` file sets how often this home's armed [`bin/fm-nm-responder.sh`](../bin/fm-nm-responder.sh) scans its live task copies for a parked no-mistakes review or document gate.
+It reads decimal digits only; a value below 15 seconds or an unreadable file falls back to the 90-second default.
+The responder writes its pidfile to `state/.night-responder.pid` and its cycle log to `state/night-responder.log`, and `FM_STATE_OVERRIDE` or `FM_CONFIG_OVERRIDE` selects an alternate state or config directory exactly as for other home scripts.
+It leaves ask-user and test gates for their owners.
+
 ## No-mistakes home resolver (config/nm-home-resolver)
 
 The optional local, gitignored `config/nm-home-resolver` file opts this home into finding each task's no-mistakes home through a site-provided resolver, for sites that run one no-mistakes daemon per isolated workspace, each against its own `NM_HOME`.
