@@ -25,6 +25,8 @@
 #   - only a `review` or `document` gate is answered; a gate at any other step,
 #     such as `test`, is left for its owner;
 #   - a gate carrying an `ask-user` finding is left parked for a human;
+#   - while a live verified session holds this home's session lock, its own
+#     session owns every gate and the responder does nothing;
 #   - a review or document gate holding an `error` or `critical` finding is
 #     answered with `--action fix --findings <all shown ids>`, so a blocking
 #     defect is repaired rather than accepted;
@@ -45,6 +47,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
 interval_file="$FM_HOME/config/nm-responder-interval"
 interval=90
 [ -r "$interval_file" ] && interval=$(tr -dc '0-9' < "$interval_file" 2>/dev/null || echo 90)
@@ -69,29 +73,35 @@ responder_pid() {
   printf '%s\n' "$pid"
 }
 
-other_responder_running() {
-  local pid
-  pid=$(responder_pid) || return 1
-  [ "$pid" != "$$" ]
-}
-
 claim_pidfile() {
-  local tmp
-  other_responder_running && return 1
-  tmp=$(umask 077; mktemp "$FM_HOME/state/.night-responder.pid.XXXXXX") || return 1
-  printf '%s\n' "$$" > "$tmp" || { rm -f "$tmp"; return 1; }
-  if ( set -C; cat "$tmp" > "$pidf" ) 2>/dev/null; then
-    rm -f "$tmp"; return 0
+  local lock="$pidf.lock" tmp pid have_lock=0 _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if mkdir "$lock" 2>/dev/null; then
+      have_lock=1
+      break
+    fi
+    pid=$(cat "$lock/pid" 2>/dev/null) || pid=''
+    if [ -n "$pid" ]; then
+      pid_matches "$pid" && return 1
+      rm -rf "$lock"
+      continue
+    fi
+    sleep 0.1
+  done
+  if [ "$have_lock" -eq 0 ]; then
+    rm -rf "$lock"
+    mkdir "$lock" 2>/dev/null || return 1
   fi
-  rm -f "$tmp"
-  other_responder_running && return 1
-  rm -f "$pidf"
-  tmp=$(umask 077; mktemp "$FM_HOME/state/.night-responder.pid.XXXXXX") || return 1
-  printf '%s\n' "$$" > "$tmp" || { rm -f "$tmp"; return 1; }
-  if ( set -C; cat "$tmp" > "$pidf" ) 2>/dev/null; then
-    rm -f "$tmp"; return 0
+  printf '%s\n' "$$" > "$lock/pid" || { rm -rf "$lock"; return 1; }
+  if pid=$(responder_pid) && [ "$pid" != "$$" ]; then
+    rm -rf "$lock"
+    return 1
   fi
-  rm -f "$tmp"; return 1
+  tmp=$(umask 077; mktemp "$FM_HOME/state/.night-responder.pid.XXXXXX") || { rm -rf "$lock"; return 1; }
+  printf '%s\n' "$$" > "$tmp" || { rm -f "$tmp"; rm -rf "$lock"; return 1; }
+  mv -f "$tmp" "$pidf" || { rm -f "$tmp"; rm -rf "$lock"; return 1; }
+  rm -rf "$lock"
+  return 0
 }
 
 release_pidfile() {
@@ -196,6 +206,37 @@ respond_caps() {  # <tree>
   printf '%s %s\n' "$can_run" "$can_step"
 }
 
+SLEEP_PID=''
+ACTIVE_CHILDREN=''
+
+signal_tree() {  # <signal> <pid>
+  local signal=$1 pid=$2 pgid
+  pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+  if [ "$pgid" = "$pid" ]; then
+    kill -s "$signal" -- "-$pid" 2>/dev/null && return 0
+  fi
+  kill -s "$signal" "$pid" 2>/dev/null
+}
+
+stop_children() {
+  local pids=${ACTIVE_CHILDREN:-} pid alive i
+  [ -n "$pids" ] || return 0
+  for pid in $pids; do signal_tree TERM "$pid"; done
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    alive=0
+    for pid in $pids; do
+      kill -0 "$pid" 2>/dev/null && alive=1
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep 0.1
+  done
+  for pid in $pids; do
+    kill -0 "$pid" 2>/dev/null && signal_tree KILL "$pid"
+  done
+  for pid in $pids; do wait "$pid" 2>/dev/null; done
+  ACTIVE_CHILDREN=''
+}
+
 nm_run() {  # <tree> <timeout_secs> <args...>
   local tree=$1 timeout_secs=$2 home
   shift 2
@@ -207,14 +248,28 @@ nm_run() {  # <tree> <timeout_secs> <args...>
   fi
 }
 
+nm_exec() {  # <tree> <timeout_secs> <grace_secs> <args...>
+  local tree=$1 timeout_secs=$2 grace_secs=$3 home
+  shift 3
+  home=$(fm_nm_home_resolver_home "$tree")
+  cd "$tree" || return 1
+  if [ -n "$home" ]; then
+    NM_HOME="$home" fm_exec_timed "$timeout_secs" "$grace_secs" no-mistakes "$@"
+  else
+    fm_exec_timed "$timeout_secs" "$grace_secs" no-mistakes "$@"
+  fi
+}
+
 one_cycle() {
   local meta id tree st rows ids errs ask run_id step caps can_run can_step
   local pids='' pid
   local -a respond_args
+  fm_session_lock_inspect "$FM_HOME/state"
+  [ "$FM_LOCK_INSPECT_STATE" = held ] && return 0
   for meta in "$FM_HOME"/state/*.meta; do
     [ -r "$meta" ] || continue
     id=$(basename "$meta" .meta)
-    tree=$(sed -n 's/^\(treehouse_path\|worktree\)=//p' "$meta" | head -1)
+    tree=$(sed -n 's/^worktree=//p' "$meta" | head -1)
     [ -n "$tree" ] && [ -d "$tree" ] || continue
     st=$(nm_run "$tree" 25 axi status 2>&1) || continue
     fm_nm_run_is_parked "$st" || continue
@@ -256,14 +311,18 @@ one_cycle() {
     [ "$can_run" = 1 ] && respond_args+=(--run "$run_id")
     [ "$can_step" = 1 ] && respond_args+=(--step "$step")
     printf '%s cycle: %s parked run=%s step=%s ids=%s blocking=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$run_id" "$step" "${ids:-none}" "${errs:-none}" >> "$log"
+    set -m 2>/dev/null || true
     if [ -n "$errs" ]; then
-      ( nm_run "$tree" 600 axi respond "${respond_args[@]}" --action fix --findings "$ids" ) >> "$log" 2>&1 &
+      ( nm_exec "$tree" 600 1 axi respond "${respond_args[@]}" --action fix --findings "$ids" ) >> "$log" 2>&1 &
     else
-      ( nm_run "$tree" 600 axi respond "${respond_args[@]}" --action approve ) >> "$log" 2>&1 &
+      ( nm_exec "$tree" 600 1 axi respond "${respond_args[@]}" --action approve ) >> "$log" 2>&1 &
     fi
     pids="$pids $!"
+    ACTIVE_CHILDREN="$pids"
+    set +m 2>/dev/null || true
   done
   for pid in $pids; do wait "$pid"; done
+  ACTIVE_CHILDREN=''
 }
 
 case "${1:-status}" in
@@ -291,7 +350,12 @@ case "${1:-status}" in
     echo "nm-responder: failed to arm" >&2; exit 1;;
   stop)
     if pid=$(responder_pid); then
-      kill "$pid" 2>/dev/null
+      signal_tree TERM "$pid"
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -0 "$pid" 2>/dev/null && signal_tree KILL "$pid"
       rm -f "$pidf"; echo "nm-responder: stopped"; else
       rm -f "$pidf"; echo "nm-responder: not armed"; fi;;
   status)
@@ -302,9 +366,20 @@ case "${1:-status}" in
   once) one_cycle;;
   run)
     claim_pidfile || { echo "nm-responder: could not claim $pidf" >&2; exit 1; }
-    trap 'release_pidfile' EXIT
-    trap 'release_pidfile; exit 0' HUP INT TERM
-    while :; do one_cycle; sleep "$interval"; done;;
+    run_cleanup() {
+      [ -n "${SLEEP_PID:-}" ] && kill "$SLEEP_PID" 2>/dev/null
+      stop_children
+      release_pidfile
+    }
+    trap run_cleanup EXIT
+    trap 'run_cleanup; exit 0' HUP INT TERM
+    while :; do
+      one_cycle
+      sleep "$interval" &
+      SLEEP_PID=$!
+      wait "$SLEEP_PID" 2>/dev/null || true
+      SLEEP_PID=''
+    done;;
   -h|--help|help) usage;;
   *) echo "nm-responder: unknown action $1" >&2; usage >&2; exit 2;;
 esac
