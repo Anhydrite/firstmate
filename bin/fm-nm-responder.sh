@@ -22,11 +22,15 @@
 # project: it only answers a pipeline gate that is already waiting.
 #
 # Policy, deliberately conservative:
+#   - only a `review` or `document` gate is answered; a gate at any other step,
+#     such as `test`, is left for its owner;
+#   - a gate carrying an `ask-user` finding is left parked for a human;
 #   - a review or document gate holding an `error` or `critical` finding is
 #     answered with `--action fix --findings <all shown ids>`, so a blocking
 #     defect is repaired rather than accepted;
-#   - any other gate is answered with `--action approve`, and its findings stay
-#     recorded in the task's own validation record for follow-up;
+#   - any other review or document gate is answered with `--action approve`, and
+#     its findings stay recorded in the task's own validation record for
+#     follow-up;
 #   - `--yes` is never passed, no gate is answered twice (a cycle only answers a
 #     gate the pipeline itself reports as parked), and a step that is working is
 #     never interrupted.
@@ -96,21 +100,123 @@ release_pidfile() {
 }
 
 gate_step() {  # <toon-output>
-  local step
+  local step row
+  step=$(fm_nm_strip_quotes "$(fm_nm_field "$1" gate)")
+  if [ -n "$step" ]; then
+    printf '%s' "$step"
+    return
+  fi
   step=$(printf '%s\n' "$1" \
     | sed -n '/^[[:space:]]*gate:[[:space:]]*$/,/^[^[:space:]][^:]*:/s/^[[:space:]]*step:[[:space:]]*\(.*\)/\1/p' \
     | head -1)
-  fm_nm_strip_quotes "$step"
+  step=$(fm_nm_strip_quotes "$step")
+  if [ -n "$step" ]; then
+    printf '%s' "$step"
+    return
+  fi
+  row=$(printf '%s\n' "$1" | grep -E "$FM_NM_GATE_ROW_RE" | head -1)
+  [ -n "$row" ] || return 0
+  row=$(fm_nm_trim "$row")
+  fm_nm_strip_quotes "$(fm_nm_trim "${row%%,*}")"
+}
+
+gate_findings() {  # <toon-output>
+  printf '%s\n' "$1" | awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function unquote(s) {
+      s = trim(s)
+      if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2)
+      return trim(s)
+    }
+    function splitrow(s, arr,   i, ch, n, quoted, escaped, cur) {
+      n = 1; cur = ""; quoted = 0; escaped = 0
+      for (i = 1; i <= length(s); i++) {
+        ch = substr(s, i, 1)
+        if (escaped) { cur = cur ch; escaped = 0 }
+        else if (quoted && ch == "\\") { cur = cur ch; escaped = 1 }
+        else if (ch == "\"") { quoted = !quoted; cur = cur ch }
+        else if (!quoted && ch == ",") { arr[n++] = cur; cur = "" }
+        else cur = cur ch
+      }
+      arr[n] = cur
+      return n
+    }
+    function colidx(cols, name,   n, parts, i) {
+      n = split(cols, parts, ",")
+      for (i = 1; i <= n; i++) if (unquote(parts[i]) == name) return i
+      return 0
+    }
+    /^[ \t]*findings\[[0-9]+\]\{[^}]*\}:/ {
+      if (inblock) exit
+      header = $0
+      match(header, /findings\[[0-9]+\]/)
+      count = substr(header, RSTART + 9, RLENGTH - 10)
+      match(header, /\{[^}]*\}/)
+      cols = substr(header, RSTART + 1, RLENGTH - 2)
+      ididx = colidx(cols, "id")
+      sevidx = colidx(cols, "severity")
+      actidx = colidx(cols, "action")
+      if (count !~ /^[0-9]+$/ || count + 0 < 1 || !ididx || !sevidx || !actidx) { bad = 1; exit }
+      maxi = ididx
+      if (sevidx > maxi) maxi = sevidx
+      if (actidx > maxi) maxi = actidx
+      ncols = split(cols, parts, ",")
+      if (ncols < maxi) { bad = 1; exit }
+      for (i = 1; i <= maxi; i++) {
+        name = unquote(parts[i])
+        if (name != "id" && name != "severity" && name != "file" && name != "line" && name != "action") { bad = 1; exit }
+      }
+      match(header, /[^ \t]/)
+      hdrind = RSTART - 1
+      inblock = 1; seen = 0
+      next
+    }
+    inblock {
+      if ($0 ~ /^[ \t]*$/) { inblock = 0; next }
+      match($0, /[^ \t]/)
+      if (RSTART - 1 <= hdrind) { inblock = 0; next }
+      seen++
+      n = splitrow($0, f)
+      if (n < maxi) { bad = 1; exit }
+      print unquote(f[ididx]) "\t" unquote(f[sevidx]) "\t" unquote(f[actidx])
+      if (seen >= count) { done = 1; exit }
+    }
+    END {
+      if (bad) exit 2
+      if (header != "" && !done && seen < count) exit 3
+    }
+  '
+}
+
+respond_caps() {  # <tree>
+  local help can_run=0 can_step=0
+  help=$(nm_run "$1" 10 axi respond --help 2>&1) || true
+  if printf '%s\n' "$help" | grep -qE '^[[:space:]]+--run([[:space:]]|$)'; then can_run=1; fi
+  if printf '%s\n' "$help" | grep -qE '^[[:space:]]+--step([[:space:]]|$)'; then can_step=1; fi
+  printf '%s %s\n' "$can_run" "$can_step"
+}
+
+nm_run() {  # <tree> <timeout_secs> <args...>
+  local tree=$1 timeout_secs=$2 home
+  shift 2
+  home=$(fm_nm_home_resolver_home "$tree")
+  if [ -n "$home" ]; then
+    ( cd "$tree" && NM_HOME="$home" fm_run_timed "$timeout_secs" no-mistakes "$@" )
+  else
+    ( cd "$tree" && fm_run_timed "$timeout_secs" no-mistakes "$@" )
+  fi
 }
 
 one_cycle() {
-  local meta id tree st ids errs run_id step pids='' pid
+  local meta id tree st rows ids errs ask run_id step caps can_run can_step
+  local pids='' pid
+  local -a respond_args
   for meta in "$FM_HOME"/state/*.meta; do
     [ -r "$meta" ] || continue
     id=$(basename "$meta" .meta)
     tree=$(sed -n 's/^\(treehouse_path\|worktree\)=//p' "$meta" | head -1)
     [ -n "$tree" ] && [ -d "$tree" ] || continue
-    st=$(cd "$tree" && fm_run_timed 25 no-mistakes axi status 2>&1) || continue
+    st=$(nm_run "$tree" 25 axi status 2>&1) || continue
     fm_nm_run_is_parked "$st" || continue
     run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$st" id)")
     case "$run_id" in
@@ -122,16 +228,38 @@ one_cycle() {
       printf '%s cycle: %s parked but gate step is unavailable; not answering\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" >> "$log"
       continue
     fi
-    ids=$(printf '%s\n' "$st" | sed -n '/findings\[/,/^help\[/p' \
-      | grep -oE '^    [A-Za-z0-9][^,]*,' | tr -d ' ,' | paste -sd, -)
-    errs=$(printf '%s\n' "$st" | sed -n '/findings\[/,/^help\[/p' \
-      | grep -E '^    [A-Za-z0-9][^,]*, *(error|critical),' \
-      | sed -E 's/^ +([^,]+).*/\1/' | paste -sd, -)
+    case "$step" in
+      review|document) ;;
+      *)
+        printf '%s cycle: %s parked at step=%s, not review/document; not answering\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$step" >> "$log"
+        continue ;;
+    esac
+    if ! rows=$(gate_findings "$st"); then
+      printf '%s cycle: %s parked run=%s step=%s with an unreadable findings table; not answering\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$run_id" "$step" >> "$log"
+      continue
+    fi
+    ask=$(printf '%s\n' "$rows" | awk -F '\t' '$3 == "ask-user" { print $1 }' | paste -sd, -)
+    if [ -n "$ask" ]; then
+      printf '%s cycle: %s parked run=%s step=%s ask-user=%s; leaving for a human\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$run_id" "$step" "$ask" >> "$log"
+      continue
+    fi
+    ids=$(printf '%s\n' "$rows" | awk -F '\t' 'NF && $1 != "" { print $1 }' | paste -sd, -)
+    errs=$(printf '%s\n' "$rows" | awk -F '\t' '$2 == "error" || $2 == "critical" { print $1 }' | paste -sd, -)
+    caps=$(respond_caps "$tree")
+    can_run=${caps%% *}
+    can_step=${caps#* }
+    if [ "$can_run" != 1 ] && [ "$can_step" != 1 ]; then
+      printf '%s cycle: %s parked run=%s step=%s but respond cannot target a run or step; not answering\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$run_id" "$step" >> "$log"
+      continue
+    fi
+    respond_args=()
+    [ "$can_run" = 1 ] && respond_args+=(--run "$run_id")
+    [ "$can_step" = 1 ] && respond_args+=(--step "$step")
     printf '%s cycle: %s parked run=%s step=%s ids=%s blocking=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$run_id" "$step" "${ids:-none}" "${errs:-none}" >> "$log"
     if [ -n "$errs" ]; then
-      ( cd "$tree" && fm_run_timed 600 no-mistakes axi respond --run "$run_id" --step "$step" --action fix --findings "$ids" ) >> "$log" 2>&1 &
+      ( nm_run "$tree" 600 axi respond "${respond_args[@]}" --action fix --findings "$ids" ) >> "$log" 2>&1 &
     else
-      ( cd "$tree" && fm_run_timed 600 no-mistakes axi respond --run "$run_id" --step "$step" --action approve ) >> "$log" 2>&1 &
+      ( nm_run "$tree" 600 axi respond "${respond_args[@]}" --action approve ) >> "$log" 2>&1 &
     fi
     pids="$pids $!"
   done
