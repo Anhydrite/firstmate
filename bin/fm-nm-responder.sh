@@ -73,7 +73,7 @@ responder_pid() {
 }
 
 claim_pidfile() {
-  local lock="$pidf.lock" tmp pid have_lock=0 _
+  local lock="$pidf.lock" tmp pid have_lock=0 _ mtime now
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if mkdir "$lock" 2>/dev/null; then
       have_lock=1
@@ -87,7 +87,19 @@ claim_pidfile() {
     fi
     sleep 0.1
   done
-  [ "$have_lock" -eq 1 ] || return 1
+  if [ "$have_lock" -eq 0 ]; then
+    pid=$(cat "$lock/pid" 2>/dev/null) || pid=''
+    if [ -n "$pid" ]; then
+      pid_matches "$pid" && return 1
+      rm -rf "$lock"
+    else
+      mtime=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null) || return 1
+      now=$(date +%s)
+      [ $((now - mtime)) -ge 5 ] || return 1
+      rm -rf "$lock"
+    fi
+    mkdir "$lock" 2>/dev/null || return 1
+  fi
   printf '%s\n' "$$" > "$lock/pid" || { rm -rf "$lock"; return 1; }
   if pid=$(responder_pid) && [ "$pid" != "$$" ]; then
     rm -rf "$lock"
@@ -127,6 +139,14 @@ gate_step() {  # <toon-output>
 }
 
 gate_findings() {  # <toon-output>
+  local reported
+  if ! printf '%s\n' "$1" | grep -qE '^[[:space:]]*findings\[[0-9]+\]\{'; then
+    reported=$(fm_nm_strip_quotes "$(fm_nm_field "$1" findings)")
+    case "$reported" in
+      none|0|'0 awaiting'|'none awaiting') return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
   printf '%s\n' "$1" | awk '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function unquote(s) {
@@ -157,24 +177,23 @@ gate_findings() {  # <toon-output>
       header = $0
       match(header, /findings\[[0-9]+\]/)
       count = substr(header, RSTART + 9, RLENGTH - 10)
+      if (count !~ /^[0-9]+$/) { bad = 1; exit }
+      count += 0
       match(header, /\{[^}]*\}/)
       cols = substr(header, RSTART + 1, RLENGTH - 2)
       ididx = colidx(cols, "id")
       sevidx = colidx(cols, "severity")
       actidx = colidx(cols, "action")
-      if (count !~ /^[0-9]+$/ || count + 0 < 1 || !ididx || !sevidx || !actidx) { bad = 1; exit }
+      if (!ididx || !sevidx || !actidx) { bad = 1; exit }
       maxi = ididx
       if (sevidx > maxi) maxi = sevidx
       if (actidx > maxi) maxi = actidx
       ncols = split(cols, parts, ",")
       if (ncols < maxi) { bad = 1; exit }
-      for (i = 1; i <= maxi; i++) {
-        name = unquote(parts[i])
-        if (name != "id" && name != "severity" && name != "file" && name != "line" && name != "action") { bad = 1; exit }
-      }
       match(header, /[^ \t]/)
       hdrind = RSTART - 1
       inblock = 1; seen = 0
+      if (count == 0) { done = 1; exit }
       next
     }
     inblock {
@@ -183,13 +202,13 @@ gate_findings() {  # <toon-output>
       if (RSTART - 1 <= hdrind) { inblock = 0; next }
       seen++
       n = splitrow($0, f)
-      if (n < maxi) { bad = 1; exit }
+      if (n != ncols) { bad = 1; exit }
       print unquote(f[ididx]) "\t" unquote(f[sevidx]) "\t" unquote(f[actidx])
-      if (seen >= count) { done = 1; exit }
+      if (seen + 0 >= count + 0) { done = 1; exit }
     }
     END {
       if (bad) exit 2
-      if (header != "" && !done && seen < count) exit 3
+      if (header != "" && !done && seen + 0 < count + 0) exit 3
     }
   '
 }
