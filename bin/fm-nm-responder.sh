@@ -18,8 +18,11 @@
 # Home scoping: everything lives under $FM_HOME, which must be explicit. The
 # responder reads `state/<id>.meta` for each live task's `worktree=` and
 # only visits those trees, so it never touches another home's work or a project
-# checkout under `projects/`. It never merges, tears down, commits, or edits a
-# project: it only answers a pipeline gate that is already waiting.
+# checkout under `projects/`. Each no-mistakes call resolves the task copy's home
+# through the opt-in `config/nm-home-resolver` when `NM_HOME` is unset, so an
+# isolated workspace's gate is answered in the home that owns it. It never merges,
+# tears down, commits, or edits a project: it only answers a pipeline gate that
+# is already waiting.
 #
 # Policy, deliberately conservative:
 #   - only a `review` or `document` gate is answered; a gate at any other step,
