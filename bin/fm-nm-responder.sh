@@ -39,6 +39,8 @@ set -u
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 interval_file="$FM_HOME/config/nm-responder-interval"
 interval=90
 [ -r "$interval_file" ] && interval=$(tr -dc '0-9' < "$interval_file" 2>/dev/null || echo 90)
@@ -63,11 +65,29 @@ responder_pid() {
   printf '%s\n' "$pid"
 }
 
+other_responder_running() {
+  local pid
+  pid=$(responder_pid) || return 1
+  [ "$pid" != "$$" ]
+}
+
 claim_pidfile() {
   local tmp
+  other_responder_running && return 1
   tmp=$(umask 077; mktemp "$FM_HOME/state/.night-responder.pid.XXXXXX") || return 1
   printf '%s\n' "$$" > "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$pidf" || { rm -f "$tmp"; return 1; }
+  if ( set -C; cat "$tmp" > "$pidf" ) 2>/dev/null; then
+    rm -f "$tmp"; return 0
+  fi
+  rm -f "$tmp"
+  other_responder_running && return 1
+  rm -f "$pidf"
+  tmp=$(umask 077; mktemp "$FM_HOME/state/.night-responder.pid.XXXXXX") || return 1
+  printf '%s\n' "$$" > "$tmp" || { rm -f "$tmp"; return 1; }
+  if ( set -C; cat "$tmp" > "$pidf" ) 2>/dev/null; then
+    rm -f "$tmp"; return 0
+  fi
+  rm -f "$tmp"; return 1
 }
 
 release_pidfile() {
@@ -90,16 +110,16 @@ one_cycle() {
     id=$(basename "$meta" .meta)
     tree=$(sed -n 's/^\(treehouse_path\|worktree\)=//p' "$meta" | head -1)
     [ -n "$tree" ] && [ -d "$tree" ] || continue
-    st=$(fm_nm_bounded "$tree" 25 no-mistakes axi status 2>&1) || continue
+    st=$(cd "$tree" && fm_run_timed 25 no-mistakes axi status 2>&1) || continue
     fm_nm_run_is_parked "$st" || continue
     run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$st" id)")
     case "$run_id" in
       ''|*[!A-Za-z0-9_-]*)
-        printf '%s cycle: %s parked but run id is unavailable; not answering\n' "$(date -Is)" "$id" >> "$log"
+        printf '%s cycle: %s parked but run id is unavailable; not answering\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" >> "$log"
         continue ;; esac
     step=$(gate_step "$st")
     if [ -z "$step" ]; then
-      printf '%s cycle: %s parked but gate step is unavailable; not answering\n' "$(date -Is)" "$id" >> "$log"
+      printf '%s cycle: %s parked but gate step is unavailable; not answering\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" >> "$log"
       continue
     fi
     ids=$(printf '%s\n' "$st" | sed -n '/findings\[/,/^help\[/p' \
@@ -107,11 +127,11 @@ one_cycle() {
     errs=$(printf '%s\n' "$st" | sed -n '/findings\[/,/^help\[/p' \
       | grep -E '^    [A-Za-z0-9][^,]*, *(error|critical),' \
       | sed -E 's/^ +([^,]+).*/\1/' | paste -sd, -)
-    printf '%s cycle: %s parked run=%s step=%s ids=%s blocking=%s\n' "$(date -Is)" "$id" "$run_id" "$step" "${ids:-none}" "${errs:-none}" >> "$log"
+    printf '%s cycle: %s parked run=%s step=%s ids=%s blocking=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$id" "$run_id" "$step" "${ids:-none}" "${errs:-none}" >> "$log"
     if [ -n "$errs" ]; then
-      ( fm_nm_bounded "$tree" 600 no-mistakes axi respond --run "$run_id" --step "$step" --action fix --findings "$ids" ) >> "$log" 2>&1 &
+      ( cd "$tree" && fm_run_timed 600 no-mistakes axi respond --run "$run_id" --step "$step" --action fix --findings "$ids" ) >> "$log" 2>&1 &
     else
-      ( fm_nm_bounded "$tree" 600 no-mistakes axi respond --run "$run_id" --step "$step" --action approve ) >> "$log" 2>&1 &
+      ( cd "$tree" && fm_run_timed 600 no-mistakes axi respond --run "$run_id" --step "$step" --action approve ) >> "$log" 2>&1 &
     fi
     pids="$pids $!"
   done
@@ -124,14 +144,18 @@ case "${1:-status}" in
       echo "nm-responder: already armed (pid $pid)"; exit 0
     fi
     mkdir -p "$FM_HOME/state"
-    rm -f "$pidf"
     set -m 2>/dev/null || true
-    nohup "$SCRIPT_DIR/fm-nm-responder.sh" run </dev/null >> "$log" 2>&1 &
+    nohup "$SCRIPT_DIR/fm-nm-responder.sh" run "$FM_HOME/" </dev/null >> "$log" 2>&1 &
     child=$!
     set +m 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if pid=$(responder_pid) && [ "$pid" = "$child" ]; then
-        echo "nm-responder: armed (pid $pid, every ${interval}s)"; exit 0
+      if pid=$(responder_pid); then
+        if [ "$pid" = "$child" ]; then
+          echo "nm-responder: armed (pid $pid, every ${interval}s)"
+        else
+          echo "nm-responder: already armed (pid $pid)"
+        fi
+        exit 0
       fi
       sleep 0.2
     done
