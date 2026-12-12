@@ -908,6 +908,31 @@ test_stale_blocked_superseded() {
   pass "stale blocked over active run is superseded"
 }
 
+# The watcher's validating deferral reads the pipeline's OWN recency verdict off
+# this line rather than inventing a threshold of its own, so the component must be
+# minted exactly when the client leaves a step's last_activity unprefixed, and
+# never when the client has already flagged that step as quiet.
+test_active_step_activity_component_tracks_the_client_verdict() {
+  reset_fakes
+  local d out
+  d=$(new_case active-step-activity)
+  make_repo_on_branch "$d/wt" fm/feat-aa
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-aa.meta" "window=fm:fm-feat-aa" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_recent fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "validating (fixing)" "a fixing run still reports its step"
+  assert_contains "$out" "step activity: recent" \
+    "a step with fresh reported activity mints the recency component"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_quiet fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "validating (fixing)" "a quiet fixing run still reports its step"
+  assert_not_contains "$out" "step activity: recent" \
+    "a step the client flagged as quiet mints no recency component"
+  pass "the active-step recency component follows the pipeline's own activity verdict"
+}
+
 # A crew whose drive call timed out or was killed by its harness command limit
 # routinely blocks claiming the pipeline died. The daemon accepts `respond`
 # immediately and runs the fix round in the background, so such a claim over a
@@ -7001,6 +7026,7 @@ test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded
 test_daemon_claim_over_live_run_reads_run_alive
+test_active_step_activity_component_tracks_the_client_verdict
 test_socket_refusal_over_stale_fixing_run_reports_blocked
 test_socket_refusal_over_terminal_run_reports_blocked
 test_socket_refusal_outranks_a_ledger_resolved_terminal_run

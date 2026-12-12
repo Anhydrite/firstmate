@@ -2892,6 +2892,18 @@ FM_GATE_HUMAN_DECISION='ask-user: authority decision'
 # crew_parked_human_gate below is its only consumer.
 FM_GATE_FINDINGS_CHECKSUM_PREFIX='ask-user findings checksum: '
 
+# The one spelling of the verdict component that says the pipeline ITSELF reports
+# recent activity on a step it is actively running or fixing. bin/fm-crew-state.sh
+# mints it (nm_run_activity_is_recent owns the derivation: the client prefixes a
+# step's own `last_activity` with `quiet` once no step log or native-agent
+# lifecycle event has arrived for longer than its configured quiet warning, so
+# that client verdict is the signal here rather than a second threshold invented
+# in firstmate); crew_run_activity_is_recent below is its only consumer.
+# Positive evidence only: a verdict that carries no such component - including one
+# minted before this component existed - is not recency, so a run record that
+# merely still says running while nothing executes it never reads as alive.
+FM_RUN_ACTIVITY_RECENT='step activity: recent'
+
 # 0 if crew <id>'s authoritative current state is a no-mistakes gate whose answer
 # is owed by a human rather than by the crewmate itself.
 #
@@ -2962,6 +2974,25 @@ crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<che
   printf '%s\t%s\t%s\n' "$run" "$step" "$checksum"
 }
 
+# 0 when a crew-state verdict carries the FM_RUN_ACTIVITY_RECENT component, i.e.
+# the pipeline reports recent activity on the step it is actively running or
+# fixing. A pure parse of a verdict the caller already holds: no read, no clock,
+# and no second recency threshold. Every other shape - an unreadable or absent
+# verdict, a terminal or parked run, a step whose activity the client already
+# flagged as quiet, or a verdict that simply does not carry the component - is 1,
+# so callers that require it keep their unchanged behaviour on every one of them.
+crew_run_activity_is_recent() {  # <state-line>
+  local rest part
+  case "${1-}" in state:*) ;; *) return 1 ;; esac
+  rest="$1 · "
+  while [ -n "$rest" ]; do
+    part=${rest%% · *}
+    rest=${rest#* · }
+    [ "$part" = "$FM_RUN_ACTIVITY_RECENT" ] && return 0
+  done
+  return 1
+}
+
 # 0 if crew <id>'s authoritative current state is an attributed no-mistakes run
 # whose step is running or fixing: the pipeline itself is executing a round, and
 # the worker is correctly idle behind its own drive call.
@@ -2970,12 +3001,19 @@ crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<che
 # its whole `run: <id>` component. A parked, terminal, ci-monitoring, coarse
 # `validating (background run)`, runless or unreadable verdict is not this
 # evidence, because none of them proves a round is executing for a named run.
+# This is the run SHAPE only; whether the pipeline is still making progress on
+# that step is crew_run_activity_is_recent's separate question, because a run
+# record that keeps saying running with nothing executing it is exactly the
+# freeze the wedge ladder exists to catch.
 # On success it prints `<run-id> <running|fixing>`.
-# Same cost and caveat as crew_absorb_class: one fm-crew-state.sh read.
-crew_run_is_validating() {  # <id> -> "<run-id> <step>" on stdout
-  local id=$1 line state src rest part step='' run=''
+# A caller that already read the verdict passes it as [state-line] so the read is
+# not repeated - and so a caller can bound that read itself, since the read may
+# make a no-mistakes call. Otherwise the cost and caveat are crew_absorb_class's:
+# one fm-crew-state.sh read.
+crew_run_is_validating() {  # <id> [state-line] -> "<run-id> <step>" on stdout
+  local id=$1 line=${2-} state src rest part step='' run=''
   [ -n "$id" ] || return 1
-  line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  [ -n "$line" ] || line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
   case "$line" in state:*) ;; *) return 1 ;; esac
   state=${line#state: }; state=${state%% *}
   [ "$state" = working ] || return 1

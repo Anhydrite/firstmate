@@ -498,9 +498,13 @@ working: still parked at that gate'
 # otherwise defers - human-owed gate, open decision keyed to that run, every
 # signal the armed cases assert on - must escalate on the unchanged schedule
 # with the unchanged reason and demand-deep-inspection wording, and the evidence
-# arm must not even be reached: no current-state read is spent and no recheck
+# arm must not even be reached: no parked-gate read is spent and no recheck
 # throttle is written. The fixture is byte-identical to the armed case above
 # except for the flag, so the difference is attributable to the flag alone.
+# The default-on validating consult does reach the current-state reader on each
+# of those thresholds, so the counts below bound it to one per threshold instead
+# of comparing against zero; the parked-gate evidence is proven absent by its own
+# output and throttle rather than by the read count.
 test_wedge_threshold_parked_gate_is_off_until_armed() {
   local dir state fakebin out capture window key n unarmed_probes armed_probes
   local human='state: parked · source: run-step · parked at awaiting_approval: 2 finding(s) · ask-user: authority decision · run: 01RUNGATE'
@@ -532,13 +536,13 @@ working: still parked at that gate'
   unarmed_probes=$(wc -l < "$FM_FAKE_CREW_STATE_LOG" | tr -d ' ')
   unset FM_FAKE_CREW_STATE_LOG
 
-  [ "$unarmed_probes" -eq 0 ] \
-    || fail "an unarmed home spent $unarmed_probes current-state read(s) on a parked gate over three thresholds"
+  [ "$unarmed_probes" -le 3 ] \
+    || fail "an unarmed home spent $unarmed_probes current-state read(s) over three thresholds, beyond the one per threshold the validating consult bounds itself to"
 
   # The same fixture with only the flag added, counted the same way, so the
-  # zero above is the flag's doing rather than a fixture that could never have
-  # reached the reader: one armed threshold must spend a read. A guard placed
-  # after the consult instead of before it would make both counts nonzero.
+  # parked-gate arm proves it reaches the reader rather than merely sharing a
+  # fixture that could never have got there: one armed threshold must spend a
+  # read, and its recheck throttle must appear.
   dir=$(wedge_threshold_fixture parked-gate-armed-probe-count "$escalated" 2000)
   arm_parked_gate "$dir"
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
@@ -547,6 +551,8 @@ working: still parked at that gate'
   wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$human" exit \
     || fail "the armed control was never rechecked: $(cat "$out")"
   ack_stopped_cycle "$state" || fail "could not acknowledge the armed control recheck"
+  grep -F 'verified wait at a parked gate' "$out" >/dev/null \
+    || fail "the armed control did not defer the parked gate: $(cat "$out")"
   armed_probes=$(wc -l < "$FM_FAKE_CREW_STATE_LOG" | tr -d ' ')
   unset FM_FAKE_CREW_STATE_LOG
   [ "$armed_probes" -gt 0 ] \
@@ -822,55 +828,60 @@ test_wedge_defer_refuses_a_half_filled_wait_record() {
   pass "a wait record missing a field the recheck must print, or carrying one it must not, is refused and the lane escalates exactly as it would have"
 }
 
-# --- an executing no-mistakes run is liveness, not a wedge candidate ---------
+# --- a recently active no-mistakes run is liveness, not a wedge candidate -----
 # While the pipeline runs or fixes a round the worker is idle behind its own
 # blocking drive call, so a static pane is exactly what a healthy lane looks
-# like. The attributed run step says so, and in a home that armed
-# config/wedge-defer-validating the wedge timer defers to it on the same long
-# recheck cadence as every other deferral instead of re-escalating a possible
-# wedge each FM_STALE_ESCALATE_SECS.
+# like. The attributed run step says so, and when the pipeline ITSELF reports
+# recent activity on that step - its own `step activity: recent` component,
+# derived from the client's `quiet` prefix on that step's activity - the wedge
+# timer defers to it on the same long recheck cadence as every other deferral
+# instead of re-escalating a possible wedge each FM_STALE_ESCALATE_SECS.
+# Recency is what makes that safe with no flag: a step the client has already
+# flagged as quiet is exactly the freeze this ladder exists to catch, so it keeps
+# the unchanged ladder below.
+ACTIVE_VALIDATING='step activity: recent'
 arm_validating() {  # <case-dir>
   : > "$1/config/wedge-defer-validating"
 }
 
-test_wedge_threshold_defers_to_an_executing_validation_run() {
+test_wedge_threshold_defers_to_a_recently_active_validation_run() {
   local dir state fakebin out capture window key n verdict step queued
   window="test:fm-wedge"; key=$(watch_window_key "$window")
 
   for step in running fixing; do
-    verdict="state: working · source: run-step · validating ($step) · run: 01RUNLIVE"
-    dir=$(wedge_threshold_fixture "validating-$step" 'working: handed to validation' 0)
-    arm_validating "$dir"
+    verdict="state: working · source: run-step · validating ($step) · $ACTIVE_VALIDATING · run: 01RUNLIVE"
+    dir=$(wedge_threshold_fixture "active-validating-$step" 'working: handed to validation' 0)
+    [ ! -e "$dir/config/wedge-defer-validating" ] \
+      || fail "the unarmed fixture armed the flag, so it proves nothing"
     state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
     n=1
     while [ "$n" -le 3 ]; do
       wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" absorb \
-        || fail "a $step validation run wedge-escalated at threshold $n: $(cat "$out")"
+        || fail "a recently active $step validation run wedge-escalated at threshold $n: $(cat "$out")"
       n=$((n + 1))
     done
     [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] \
-      || fail "a $step validation run queued a stale wake: $(cat "$state/.wake-queue")"
+      || fail "a recently active $step validation run queued a stale wake: $(cat "$state/.wake-queue")"
     grep -F 'possible wedge' "$out" >/dev/null \
-      && fail "a $step validation run was reported as a possible wedge: $(cat "$out")"
+      && fail "a recently active $step validation run was reported as a possible wedge: $(cat "$out")"
     [ ! -e "$state/.wedge-escalations-$key" ] \
-      || fail "a $step validation run counted $(cat "$state/.wedge-escalations-$key") wedge escalation(s)"
+      || fail "a recently active $step validation run counted $(cat "$state/.wedge-escalations-$key") wedge escalation(s)"
     [ "$(cat "$state/.validating-since-$key" 2>/dev/null || true)" = 01RUNLIVE ] \
       || fail "the $step deferral chain was not bound to its run"
   done
 
-  # The deferral is bounded, not a cancellation: a run record that keeps saying
-  # running for longer than the recheck cadence is rechecked once, worded as the
-  # validating run it is rather than as a wedge, and then quiet again.
-  # The wedge timer is pre-armed so the first poll is already at the threshold
-  # rather than a timer repair, which would restart the chain under test.
-  verdict='state: working · source: run-step · validating (running) · run: 01RUNLIVE'
-  dir=$(wedge_threshold_fixture validating-aged 'working: handed to validation' 0 5)
-  arm_validating "$dir"
+  # The deferral is bounded, not a cancellation: a run that stays recently active
+  # for longer than the recheck cadence is rechecked once, worded as the
+  # validating run it is rather than as a wedge, and then quiet again. The wedge
+  # timer is pre-armed so the first poll is already at the threshold rather than a
+  # timer repair, which would restart the chain under test.
+  verdict="state: working · source: run-step · validating (running) · $ACTIVE_VALIDATING · run: 01RUNLIVE"
+  dir=$(wedge_threshold_fixture active-validating-aged 'working: handed to validation' 0 5)
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
   printf '01RUNLIVE' > "$state/.validating-since-$key"
   set_mtime "$(( $(date +%s) - 2000 ))" "$state/.validating-since-$key"
   FM_TEST_PAUSE_RESURFACE=240 wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" exit \
-    || fail "a validation run older than the recheck cadence was never rechecked: $(cat "$out")"
+    || fail "a recently active validation run older than the recheck cadence was never rechecked: $(cat "$out")"
   grep -F 'no-mistakes run 01RUNLIVE validating (running)' "$out" >/dev/null \
     || fail "the validating recheck did not name its run: $(cat "$out")"
   grep -F 'rechecked on a long cadence not a wedge; confirm the run is still progressing' "$out" >/dev/null \
@@ -886,37 +897,40 @@ test_wedge_threshold_defers_to_an_executing_validation_run() {
 
   # A replacement run starts its own chain, so an old run's age cannot make the
   # new one re-surface at once.
-  dir=$(wedge_threshold_fixture validating-new-run 'working: handed to validation' 0 5)
-  arm_validating "$dir"
+  dir=$(wedge_threshold_fixture active-validating-new-run 'working: handed to validation' 0 5)
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
   printf '01RUNOLD' > "$state/.validating-since-$key"
   set_mtime "$(( $(date +%s) - 2000 ))" "$state/.validating-since-$key"
-  FM_TEST_PAUSE_RESURFACE=240 wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" absorb \
+  wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" absorb \
     || fail "a replacement run inherited the previous run's recheck age: $(cat "$out")"
   [ "$(cat "$state/.validating-since-$key")" = 01RUNLIVE ] \
     || fail "a replacement run did not rebind the deferral chain"
-  pass "a running or fixing validation run is deferred on the long recheck cadence rather than wedge-escalated"
+  pass "a silent pane whose pipeline reports recent activity on its running or fixing step is deferred on the long recheck cadence rather than wedge-escalated"
 }
 
-# Every run state that does not prove a round is executing keeps the unchanged
-# ladder even where the flag is armed: a parked gate, a terminal run, a ci
-# monitor, a coarse ledger row, a verdict naming no run, no run at all, and an
-# unreadable verdict.
-test_wedge_threshold_escalates_when_no_run_is_executing() {
-  local dir state fakebin out capture window key n spec name verdict
+# The other side of the same verdict, and the reason no flag is needed: the run
+# shape alone proves nothing. Every shape that does not prove a recently active
+# round keeps the unchanged ladder, escalation count, reason and
+# demand-deep-inspection wording - a step the pipeline itself flagged as quiet, a
+# verdict carrying no activity component at all (an older record, an unreadable
+# one), a parked gate, a terminal run, a ci monitor, a coarse ledger row, a verdict
+# naming no run, and no run at all. The read is bounded, so a current-state read
+# that hangs escalates exactly as before instead of stalling the poll.
+test_wedge_threshold_escalates_without_recent_activity() {
+  local dir state fakebin out capture window key n spec name verdict started elapsed
   window="test:fm-wedge"; key=$(watch_window_key "$window")
   for spec in \
-    'parked|state: parked · source: run-step · parked at awaiting_approval: 2 finding(s) · run: 01RUNLIVE' \
+    'quiet|state: working · source: run-step · validating (running) · step activity: quiet · run: 01RUNLIVE' \
+    'no-activity-component|state: working · source: run-step · validating (running) · run: 01RUNLIVE' \
     'failed|state: failed · source: run-step · run failed · run: 01RUNLIVE' \
-    'done|state: done · source: run-step · checks green: PR ready for review · run: 01RUNLIVE' \
+    'parked|state: parked · source: run-step · parked at awaiting_approval: 2 finding(s) · run: 01RUNLIVE' \
     'ci|state: working · source: run-step · ci running · run: 01RUNLIVE' \
     'coarse|state: working · source: run-step · validating (background run)' \
-    'runless|state: working · source: run-step · validating (running)' \
+    'runless|state: working · source: run-step · validating (running) · step activity: recent' \
     'absent|state: working · source: pane · busy' \
     'unreadable|error: no-mistakes status timed out'; do
     name=${spec%%|*}; verdict=${spec#*|}
-    dir=$(wedge_threshold_fixture "not-executing-$name" 'working: handed to validation' 0)
-    arm_validating "$dir"
+    dir=$(wedge_threshold_fixture "inactive-validating-$name" 'working: handed to validation' 0)
     state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
     n=1
     while [ "$n" -le 3 ]; do
@@ -932,40 +946,52 @@ test_wedge_threshold_escalates_when_no_run_is_executing() {
     [ ! -e "$state/.validating-since-$key" ] \
       || fail "a $name run started a validating deferral chain"
   done
-  pass "parked, terminal, ci-monitoring, coarse, runless, absent and unreadable runs keep the unchanged wedge ladder"
+
+  # A current-state read that hangs is a negative outcome like any other: the
+  # bound kills it, the poll loop keeps its cadence, and the lane escalates on the
+  # unchanged schedule instead of stalling the supervisor it reports to.
+  dir=$(wedge_threshold_fixture inactive-validating-hung-read 'working: handed to validation' 0)
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  cat > "$fakebin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+sleep 30
+printf '%s\n' 'state: working · source: run-step · validating (running) · step activity: recent · run: 01RUNLIVE'
+SH
+  chmod +x "$fakebin/fm-crew-state.sh"
+  started=$(date +%s)
+  export FM_VALIDATING_READ_TIMEOUT_SECS=1
+  wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" \
+    'state: working · source: run-step · validating (running) · step activity: recent · run: 01RUNLIVE' exit \
+    || { unset FM_VALIDATING_READ_TIMEOUT_SECS; fail "a hung current-state read stopped the lane escalating: $(cat "$out")"; }
+  unset FM_VALIDATING_READ_TIMEOUT_SECS
+  elapsed=$(( $(date +%s) - started ))
+  grep -F 'possible wedge, escalation 1' "$out" >/dev/null \
+    || fail "a hung current-state read did not escalate on the unchanged ladder: $(cat "$out")"
+  [ "$elapsed" -le 25 ] \
+    || fail "a hung current-state read stalled the poll loop for ${elapsed}s instead of the ${FM_VALIDATING_READ_TIMEOUT_SECS:-1}s bound"
+  pass "a quiet step, a verdict with no activity component, a failing, parked, terminal, ci-monitoring, coarse, runless or absent run, and an unreadable or hung read all keep the unchanged wedge ladder"
 }
 
-# Absent config/wedge-defer-validating an executing run is no deferral at all:
-# the lane escalates on the unchanged schedule and wording, and the consult is
-# never reached, so no current-state read is spent and no chain is started.
-test_wedge_threshold_validating_run_is_off_until_armed() {
-  local dir state fakebin out capture window key n probes
-  local verdict='state: working · source: run-step · validating (running) · run: 01RUNLIVE'
+# A home that armed config/wedge-defer-validating keeps the deferral it already
+# had: an executing run that reports no recency at all is deferred there too.
+test_wedge_threshold_armed_home_defers_without_recency() {
+  local dir state fakebin out capture window key n
   window="test:fm-wedge"; key=$(watch_window_key "$window")
-  dir=$(wedge_threshold_fixture validating-unarmed 'working: handed to validation' 0)
+  dir=$(wedge_threshold_fixture armed-validating-no-recency 'working: handed to validation' 0)
+  arm_validating "$dir"
   state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
-  [ ! -e "$dir/config/wedge-defer-validating" ] \
-    || fail "the unarmed fixture armed the flag, so it proves nothing"
-  export FM_FAKE_CREW_STATE_LOG="$dir/crew-state.calls"
-  : > "$FM_FAKE_CREW_STATE_LOG"
   n=1
   while [ "$n" -le 3 ]; do
-    wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$verdict" exit \
-      || fail "an unarmed home stopped escalating a running validation at threshold $n: $(cat "$out")"
-    ack_stopped_cycle "$state" || fail "could not acknowledge unarmed validating escalation $n"
-    grep -F "possible wedge, escalation $n" "$out" >/dev/null \
-      || fail "an unarmed home did not reach escalation $n: $(cat "$out")"
+    wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" \
+      'state: working · source: run-step · validating (running) · run: 01RUNLIVE' absorb \
+      || fail "an armed home wedge-escalated a running validation with no recency at threshold $n: $(cat "$out")"
     n=$((n + 1))
   done
-  probes=$(wc -l < "$FM_FAKE_CREW_STATE_LOG" | tr -d ' ')
-  unset FM_FAKE_CREW_STATE_LOG
-  grep -F 'demand-deep-inspection: same pane has wedge-escalated 3 times in a row' "$out" >/dev/null \
-    || fail "an unarmed home lost the demand-deep-inspection wording: $(cat "$out")"
-  [ "$probes" -eq 0 ] \
-    || fail "an unarmed home spent $probes current-state read(s) on a running validation over three thresholds"
-  [ ! -e "$state/.validating-since-$key" ] \
-    || fail "an unarmed home started a validating deferral chain"
-  pass "with config/wedge-defer-validating absent a running validation keeps the unchanged ladder, wording and reads"
+  [ ! -e "$state/.wedge-escalations-$key" ] \
+    || fail "an armed home counted $(cat "$state/.wedge-escalations-$key") wedge escalation(s)"
+  [ "$(cat "$state/.validating-since-$key" 2>/dev/null || true)" = 01RUNLIVE ] \
+    || fail "an armed home did not bind the deferral chain to its run"
+  pass "with config/wedge-defer-validating armed an executing run reporting no recency is still deferred, as it was before"
 }
 
 if [ -n "${FM_TEST_ONLY:-}" ]; then
@@ -984,6 +1010,6 @@ fm_test_run \
   test_wedge_threshold_defers_to_a_worker_blocker \
   test_wedge_threshold_worker_wait_is_off_until_armed \
   test_wedge_defer_refuses_a_half_filled_wait_record \
-  test_wedge_threshold_defers_to_an_executing_validation_run \
-  test_wedge_threshold_escalates_when_no_run_is_executing \
-  test_wedge_threshold_validating_run_is_off_until_armed
+  test_wedge_threshold_defers_to_a_recently_active_validation_run \
+  test_wedge_threshold_escalates_without_recent_activity \
+  test_wedge_threshold_armed_home_defers_without_recency
