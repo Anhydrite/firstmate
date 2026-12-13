@@ -6865,6 +6865,81 @@ test_legacy_conflicting_run_records_report_unknown() {
 # Only the run identity is rebound to each disposable git repository; status,
 # outcome, steps, findings, and gate bytes stay as emitted. The capture README
 # distinguishes genuine histories from deliberately composed scenarios.
+# A direct report that already wrote its terminal event and stopped producing
+# turns is FINISHED, even while the validation window's own record cannot be
+# bound to this copy (its head object never arrived). That shape used to answer
+# `unknown ... selected run code identity unverified`, so a finished lane stayed
+# unknown for good and its idle pane kept surfacing. The finished verdict is
+# built from the journal's terminal event and the session's own quiet verdict.
+# Sets FINISHED_CASE_DIR rather than echoing it: the FM_FAKE_* driver vars it
+# configures must reach this test's own shell, not a command-substitution subshell.
+make_finished_journal_case() {  # <name>; sets FINISHED_CASE_DIR, journal at `failed:`
+  local d h2
+  reset_fakes
+  d=$(new_case "$1")
+  make_repo_on_branch "$d/wt" "fm/feat-$1"
+  h2=$(mint_unfetched_fix_head "$d/wt")
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/$1.meta" "window=fm:fm-$1" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'failed: build broke on the branch\n' > "$d/state/$1.status"
+  FM_FAKE_RUN_HEAD="$h2"
+  FM_FAKE_AXI_HOME="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  \"01RUN\",fm/feat-$1,completed,$h2,\"\""
+  FM_FAKE_AXI_STATUS="$(run_passed "fm/feat-$1")
+branch_sync:
+  state: synced"
+  FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS"
+  FM_FAKE_RUNS_LIST=""
+  FINISHED_CASE_DIR=$d
+}
+
+test_terminal_journal_with_quiet_session_reads_finished() {
+  local d out
+  make_finished_journal_case finquiet
+  d=$FINISHED_CASE_DIR
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" finquiet
+  out=$(run_crew_state "$d" finquiet)
+  assert_contains "$out" 'code identity unverified' 'the fixture reaches the unverifiable run-step shape'
+  assert_not_contains "$out" 'state: unknown' 'a terminal journal with a quiet session is not unknown'
+  assert_contains "$out" 'state: failed' 'the journal terminal event is the finished verdict'
+  assert_contains "$out" 'source: status-log' 'the finished verdict comes from the crew journal'
+  assert_contains "$out" 'build broke on the branch' 'the terminal note still reaches the supervisor'
+
+  printf 'done: implementation complete\n' > "$d/state/finquiet.status"
+  out=$(run_crew_state "$d" finquiet)
+  assert_contains "$out" 'state: done' 'a done: journal with a quiet session reads done'
+  assert_contains "$out" 'source: status-log' 'the done verdict comes from the crew journal'
+  pass 'a terminal journal with a quiet session reads finished'
+}
+
+test_terminal_journal_with_a_producing_session_stays_working() {
+  local d gen out
+  make_finished_journal_case finlive
+  d=$FINISHED_CASE_DIR
+  FM_FAKE_BUSY=1
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" finlive)
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" finlive busy --gen "$gen" \
+    --source claude-hook --event user-prompt-submit
+  out=$(run_crew_state "$d" finlive)
+  assert_not_contains "$out" 'state: done' 'a terminal journal never outranks a producing session'
+  assert_not_contains "$out" 'state: failed' 'a terminal journal never outranks a producing session'
+
+  # With no validation record to read at all, the busy session is the answer.
+  reset_fakes
+  FM_FAKE_BUSY=1
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" finlive)
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" finlive busy --gen "$gen" \
+    --source claude-hook --event user-prompt-submit
+  FM_FAKE_AXI_HOME=""
+  FM_FAKE_AXI_STATUS=""
+  out=$(run_crew_state "$d" finlive)
+  assert_contains "$out" 'state: working' 'a producing session keeps reading working'
+  assert_contains "$out" 'source: pane' 'the busy session is the witness'
+  pass 'a terminal journal never outranks a session that still produces'
+}
+
 captured_axi_status() {  # <capture> [branch] [run-id]
   awk -v branch="${2:-fm/competing}" -v id="${3:-01NEW}" -v head="$FM_FAKE_RUN_HEAD" '
     /^  id:/ { print "  id: \"" id "\""; next }
@@ -7226,5 +7301,7 @@ test_newer_failed_run_is_not_hidden_by_older_live_run
 test_live_ledger_row_after_selection_reports_unknown
 test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
+test_terminal_journal_with_quiet_session_reads_finished
+test_terminal_journal_with_a_producing_session_stays_working
 
 echo "all fm-crew-state tests passed"

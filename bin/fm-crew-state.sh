@@ -97,6 +97,13 @@
 #      worktree's run to report on: it leaves HAVE_RUN=0 so the pane and status
 #      log answer, because a stale record naming this branch must never override
 #      a crew that is visibly working.
+#      Every unanswerable run-step reading in this block goes through
+#      emit_unverified_run_step, which yields first to a FINISHED crew: the
+#      journal's own terminal verdict is reported while the session produces no
+#      live turn and no run is still executing (bin/fm-classify-lib.sh's
+#      crew_finished_terminal owns that decision and its evidence). A lane that
+#      already wrote `done:` or `failed:` is therefore never left unknown just
+#      because its validation record could not be read.
 #      A run PARKED at a gate is exempt from the dead-instrument verdict: an
 #      open decision stays open when the instrument dies, so it keeps its gate
 #      and findings.
@@ -453,6 +460,33 @@ crew_busy_verdict() {  # <target>
   local tail40
   tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
+}
+
+# emit_unverified_run_step: report an unanswerable run-step reading, except when
+# the crew is FINISHED. A record the helper cannot bind - an inventory it cannot
+# read, a code identity this copy cannot prove, a ledger row another branch's
+# answer - used to read `unknown` even when the crew had already written its
+# terminal event and stopped producing turns, so a finished lane stayed unknown
+# for good and the watcher kept surfacing its idle pane.
+# The finished reading is built from facts this read already owns, never from a
+# new source: bin/fm-classify-lib.sh's crew_finished_terminal over the journal's
+# current declaration and the same semantic busy state every other pane read
+# uses. A `done:` goes through the one done-authority (emit_ship_status_done, so
+# bin/fm-dod-lib.sh still refuses a claim whose named head it cannot reach), and
+# a `failed:` is reported from the status log.
+# A run that is still executing means the crew is still producing, so the
+# journal's terminal event never wins while one runs: that is the one place the
+# caller's run evidence outranks this fallback.
+emit_unverified_run_step() {  # <detail>
+  local verb
+  if ! { [ -n "$RUN_OUT" ] && fm_nm_run_is_executing "$RUN_OUT" && ! nm_daemon_answered_down; }; then
+    verb=$(crew_finished_terminal "$LOG" "$KIND" "$(crew_busy_verdict "$BACKEND_TARGET")")
+    case "$verb" in
+      done)   emit_ship_status_done "$1" ;;
+      failed) emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}$1" ;;
+    esac
+  fi
+  emit unknown run-step "$1"
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --
@@ -1142,9 +1176,9 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     else
       overview_ok=1
       run_overview=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi) || overview_ok=0
-      [ -n "$run_overview" ] || emit unknown run-step "run inventory unavailable; run id: $(strip_quotes "$(nm_field id)")"
+      [ -n "$run_overview" ] || emit_unverified_run_step "run inventory unavailable; run id: $(strip_quotes "$(nm_field id)")"
       run_choice=$(fm_nm_select_run "$CREW_BRANCH" "$run_overview" "$WT" "$NM_TIMEOUT")
-      [ "$overview_ok" = 1 ] || emit unknown run-step "run inventory unreadable; run ids: $(strip_quotes "$(nm_field id)"), ${run_choice##*|}"
+      [ "$overview_ok" = 1 ] || emit_unverified_run_step "run inventory unreadable; run ids: $(strip_quotes "$(nm_field id)"), ${run_choice##*|}"
     fi
     case "$run_choice" in
       unknown\|*)
@@ -1152,7 +1186,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
         if [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ]; then
           known_run_id=$(strip_quotes "$(nm_field id)")
         fi
-        emit unknown run-step "${run_choice#*|}${known_run_id:+; last reported run id: $known_run_id}"
+        emit_unverified_run_step "${run_choice#*|}${known_run_id:+; last reported run id: $known_run_id}"
         ;;
       selected\|*)
         IFS='|' read -r _ selected_id selected_status candidate_ids <<< "$run_choice"
@@ -1182,7 +1216,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                 candidate_detail=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status --run "$candidate_id") || candidate_detail=
                 [ "$candidate_id" = "$selected_id" ] && selected_detail=$candidate_detail
                 if [ -n "$candidate_detail" ] && fm_nm_run_is_active "$candidate_detail"; then
-                  emit unknown run-step "competing live runs; run ids: $candidate_ids"
+                  emit_unverified_run_step "competing live runs; run ids: $candidate_ids"
                 fi
                 candidate_head=$(strip_quotes "$(fm_nm_field "$candidate_detail" head)")
                 if [ -z "$runs_ledger" ] && [ -n "$candidate_head" ] && [ "${candidate_head:0:7}" != "${reported_head:0:7}" ]; then
@@ -1192,7 +1226,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                   [ "$candidate_id" = "$selected_id" ] && newer_than_selected=1
                 else
                   precedence_status=$?
-                  [ "$precedence_status" = 2 ] && emit unknown run-step "same-head run ordering unverified; run ids: $candidate_ids"
+                  [ "$precedence_status" = 2 ] && emit_unverified_run_step "same-head run ordering unverified; run ids: $candidate_ids"
                   newer_than_all=0
                 fi
               done
@@ -1201,7 +1235,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                 selected_status=running
                 selected_detail=
               elif [ "$newer_than_selected" = 1 ]; then
-                emit unknown run-step "run ordering unverified; run ids: $candidate_ids"
+                emit_unverified_run_step "run ordering unverified; run ids: $candidate_ids"
               fi
               ;;
           esac
@@ -1210,19 +1244,19 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
           RUN_OUT=$selected_detail
         else
           RUN_OUT=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status --run "$selected_id") \
-            || emit unknown run-step "selected run unreadable; run ids: $candidate_ids"
+            || emit_unverified_run_step "selected run unreadable; run ids: $candidate_ids"
         fi
         if [ "$(strip_quotes "$(nm_field id)")" != "$selected_id" ] \
           || [ "$(strip_quotes "$(nm_field branch)")" != "$CREW_BRANCH" ]; then
-          emit unknown run-step "selected run unavailable or mismatched; run ids: $candidate_ids"
+          emit_unverified_run_step "selected run unavailable or mismatched; run ids: $candidate_ids"
         fi
         case "$(strip_quotes "$(nm_field status)")" in
           pending|running|fixing|ci|awaiting_approval|fix_review|completed|failed|cancelled) ;;
-          *) emit unknown run-step "selected run status unverified; run ids: $candidate_ids" ;;
+          *) emit_unverified_run_step "selected run status unverified; run ids: $candidate_ids" ;;
         esac
         if fm_nm_run_is_active "$RUN_OUT"; then current_class=live; else current_class=terminal; fi
         if [ "$(fm_nm_run_status_class "$selected_status")" != "$current_class" ]; then
-          emit unknown run-step "selected run status disagrees with inventory; run ids: $candidate_ids"
+          emit_unverified_run_step "selected run status disagrees with inventory; run ids: $candidate_ids"
         fi
         if nm_run_head_matches_worktree || fm_nm_run_is_pipeline_owned_active "$RUN_OUT" \
           || { fm_nm_run_is_executing "$RUN_OUT" && ! nm_daemon_answered_down; }; then
@@ -1238,7 +1272,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
               RUN_DEAD_DAEMON="no-mistakes daemon unreachable; last run record $(strip_quotes "$(nm_field status)") - unverified"
             fi
           else
-            emit unknown run-step "selected run code identity unverified; run ids: $candidate_ids"
+            emit_unverified_run_step "selected run code identity unverified; run ids: $candidate_ids"
           fi
         fi
         SELECTED_RUN_ID=$selected_id
@@ -1265,11 +1299,11 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
         ledger_status=$(fm_nm_runs_status_for_worktree "$WT" "$CREW_BRANCH" "$RUNS_LIST")
         if fm_nm_run_is_active "$RUN_OUT"; then
           if [ "$(fm_nm_run_status_class "$ledger_status")" = terminal ]; then
-            emit unknown run-step "run records disagree; run ids: $(strip_quotes "$(nm_field id)"), competing identity unavailable"
+            emit_unverified_run_step "run records disagree; run ids: $(strip_quotes "$(nm_field id)"), competing identity unavailable"
           fi
         else
           if [ "$(fm_nm_run_status_class "$ledger_status")" = live ]; then
-            emit unknown run-step "replacement run identity unavailable; run ids: $(strip_quotes "$(nm_field id)"), replacement unavailable"
+            emit_unverified_run_step "replacement run identity unavailable; run ids: $(strip_quotes "$(nm_field id)"), replacement unavailable"
           elif [ -n "$ledger_status" ] \
             && [ "$ledger_status" != "$(strip_quotes "$(nm_field status)")" ] \
             && [ "$ledger_status" != "$(strip_quotes "$(nm_field outcome)")" ]; then

@@ -3227,3 +3227,31 @@ stale_is_terminal() {  # <window> <state>
   last=$(last_status_line "$state/$(window_to_task "$win" "$state").status")
   [ -n "$last" ] && status_is_captain_relevant "$last"
 }
+
+# Print `done` or `failed` when a direct report is FINISHED, and nothing
+# otherwise. This is the single owner of that decision, built only from evidence
+# its callers already hold:
+#   - the journal's current declaration (status_current_line) is an accepted
+#     terminal event, `done:` or `failed:`. status_current_line already answers
+#     an open decision or a declared wait first, so a lane that still owes an
+#     answer or waits on a known external condition is never finished here;
+#   - the caller's own session measurement proves the worker is not producing a
+#     live turn: <busy-verdict> is exactly `idle` from the semantic busy-state
+#     contract (bin/fm-busy-lib.sh). A busy, unknown, or dead verdict refuses,
+#     so an unreadable session is never read as a finished one.
+# A run that is still executing is the caller's own check, because only the
+# caller knows its run evidence: a terminal journal line never outranks a
+# session that is still working.
+crew_finished_terminal() {  # <status-file> <kind> <busy-verdict>
+  local line verb
+  case "${3:-}" in
+    idle|idle\ *) ;;
+    *) return 1 ;;
+  esac
+  line=$(status_current_line "$1" "$2")
+  status_line_verb "$line" verb
+  case "$verb" in
+    done|failed) printf '%s\n' "$verb" ;;
+    *) return 1 ;;
+  esac
+}

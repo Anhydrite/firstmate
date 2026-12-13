@@ -2353,10 +2353,7 @@ finished_parked_redraw_alarms() {  # <case> <status-line> <crew-state> <redraw-c
   local name=$1 status_line=$2 verdict=$3 redraw=$4 harness=$5 steer=${6-} dir state fakebin out capture_file window key pid rc gen source
   dir=$(make_case "$name"); state="$dir/state"; fakebin="$dir/fakebin"
   out="$dir/watch.out"; capture_file="$dir/pane.txt"
-  # The bound is opt-in: the case enables config/finished-parked-stale-bound
-  # unless FINISHED_PARKED_SWITCH=off.
   mkdir -p "$dir/config"
-  [ "${FINISHED_PARKED_SWITCH:-on}" = off ] || : > "$dir/config/finished-parked-stale-bound"
   window="test:fm-parked"
   printf 'finished, sitting at the prompt' > "$capture_file"
   printf 'window=%s\nkind=%s\n' "$window" "${FINISHED_PARKED_KIND:-ship}" > "$state/parked.meta"
@@ -2465,24 +2462,34 @@ test_finished_parked_redraw_absorbed() {
   pass "a finished-and-parked lane alarms once per record on any harness, then a redraw is absorbed with a visible log line"
 }
 
-test_finished_parked_is_off_without_the_switch() {
-  local harness redraw
-  redraw="$TMP_ROOT/finished-parked-off-redraw.txt"
+# The bound is not opt-in: a finished lane's redraw is absorbed with no config
+# file present, with exactly one alarm for the whole record. The harnesses here
+# are the ones whose own adapter writes a settled idle record; an unrecorded
+# harness has no idle verdict, so the bound still refuses it.
+test_finished_parked_bound_needs_no_switch() {
+  local harness redraw state
+  redraw="$TMP_ROOT/finished-parked-default-redraw.txt"
   printf 'finished, sitting at the prompt (redrawn)' > "$redraw"
-  # Without config/finished-parked-stale-bound the redraw of a finished, idle
-  # lane alarms again on every harness, exactly as before the bound existed;
-  # the identical case with the switch present is absorbed (the test above).
-  for harness in pi claude grok ''; do
-    if FINISHED_PARKED_SWITCH=off finished_parked_redraw_alarms "finished-parked-off-${harness:-none}" 'done: ready in branch fm/parked' \
+  for harness in pi claude; do
+    if finished_parked_redraw_alarms "finished-parked-default-$harness" 'done: ready in branch fm/parked' \
       'state: done · source: status-log · ready report accepted' "$redraw" "$harness"; then
-      :
-    else
-      fail "finished-parked off ($harness): the redraw was absorbed without the switch"
+      fail "finished-parked default ($harness): the redraw of a finished lane alarmed again"
     fi
-    ! grep -F "absorbed stale (finished and parked" "$FINISHED_PARKED_CASE_STATE/.watch-triage.log" >/dev/null 2>&1 \
-      || fail "finished-parked off ($harness): the triage log recorded a parked absorb without the switch"
+    state=$FINISHED_PARKED_CASE_STATE
+    key=$(watch_window_key test:fm-parked)
+    # The bound's own record marker is armed by the first-sight alarm and never
+    # re-armed by the redraw, so one finished record raised exactly one
+    # notification, and the redraw queued nothing.
+    case "$(cat "$state/.paused-resurfaced-$key" 2>/dev/null || true)" in
+      finished-parked:*) ;;
+      *) fail "finished-parked default ($harness): the first sight did not arm this record's bound" ;;
+    esac
+    [ ! -s "$state/.wake-queue" ] \
+      || fail "finished-parked default ($harness): the absorbed redraw queued another notification: $(cat "$state/.wake-queue")"
+    grep -F "absorbed stale (finished and parked" "$state/.watch-triage.log" >/dev/null 2>&1 \
+      || fail "finished-parked default ($harness): the redraw was not logged as parked"
   done
-  pass "finished-parked: without config/finished-parked-stale-bound a redraw alarms as before"
+  pass "finished-parked: a finished lane needs no config switch and raises one notification per record"
 }
 
 test_finished_parked_wedges_still_alarm() {
@@ -4144,7 +4151,7 @@ fm_test_run \
   test_permission_recovery_surfaces_preserved_status \
   test_terminal_stale_surfaced \
   test_finished_parked_redraw_absorbed \
-  test_finished_parked_is_off_without_the_switch \
+  test_finished_parked_bound_needs_no_switch \
   test_finished_parked_wedges_still_alarm \
   test_finished_parked_refusals_name_their_signal \
   test_stale_terminal_status_overridden_by_active_run \
