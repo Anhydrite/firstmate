@@ -7042,6 +7042,25 @@ EOF
   pass 'a terminal journal with a quiet session reads finished on dead-instrument routes'
 }
 
+# A Codex lane that resumed after its done: line must not be finished on the
+# unverified run-step route either; the shared emitter applies the same
+# resumed-work guard the pane path uses.
+test_codex_run_step_done_does_not_bypass_the_resumed_work_guard() {
+  local d out
+  make_finished_journal_case fincodexresume
+  d=$FINISHED_CASE_DIR
+  fm_write_meta "$d/state/fincodexresume.meta" "window=fm:fm-fincodexresume" "worktree=$d/wt" "kind=ship" "harness=codex"
+  printf 'done: implementation complete\n' > "$d/state/fincodexresume.status"
+  printf 'edit in progress\n' > "$d/wt/new-file.txt"
+  out=$(run_crew_state "$d" fincodexresume)
+  assert_contains "$out" 'code identity unverified' 'the fixture reaches the unverifiable run-step shape'
+  assert_contains "$out" 'state: unknown' 'a Codex done with resumed work stays unknown on the run-step route'
+  assert_not_contains "$out" 'state: done' 'a Codex done with resumed work is not published as success'
+  ! grep -q '^local_done_head=' "$d/state/fincodexresume.meta" \
+    || fail 'a resumed Codex done must not latch a head on the run-step route'
+  pass 'the run-step finished decision applies the Codex resumed-work guard'
+}
+
 test_terminal_journal_with_a_producing_session_stays_working() {
   local d gen out
   make_finished_journal_case finlive
@@ -7587,6 +7606,7 @@ test_terminal_journal_with_quiet_session_reads_finished
 test_terminal_journal_with_unrecorded_or_closed_session_reads_finished
 test_terminal_journal_with_quiet_session_reads_finished_on_the_pane_path
 test_terminal_journal_with_quiet_session_reads_finished_on_a_dead_instrument
+test_codex_run_step_done_does_not_bypass_the_resumed_work_guard
 test_terminal_journal_with_a_producing_session_stays_working
 test_terminal_journal_with_quiet_session_keeps_a_parked_run_visible
 test_terminal_journal_with_quiet_session_keeps_a_live_replacement_visible

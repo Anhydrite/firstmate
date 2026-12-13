@@ -483,9 +483,20 @@ crew_busy_verdict() {  # <target>
 # ANSWERED down is unverified evidence and does not. The caller passes 1 when
 # its own inventory or ledger proves an attributed run active even though
 # RUN_OUT does not carry that run.
+crew_codex_resumed_after_done() {
+  [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] && return 0
+  [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]
+}
+
 emit_finished_terminal() {  # <busy-verdict> [extra-detail]
   local verb
   verb=$(crew_finished_terminal "$LOG" "$KIND" "$1")
+  if [ "$verb" = done ] && [ "$1" = "unknown codex-unverified" ]; then
+    if ! fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE" \
+      || crew_codex_resumed_after_done; then
+      return 1
+    fi
+  fi
   case "$verb" in
     done)   emit_ship_status_done "${2:-}" ;;
     failed) emit failed status-log "$(status_line_note "$LOG_LINE")${2:+${SEP}$2}" ;;
@@ -1741,8 +1752,7 @@ if [ "$KIND" != secondmate ]; then
         # is judged only while the worktree is clean and the done: line is
         # still the log's last line; otherwise nothing is gated or latched.
         if fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
-          if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
-            || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
+          if crew_codex_resumed_after_done; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
           if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
