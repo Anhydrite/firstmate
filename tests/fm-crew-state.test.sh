@@ -2626,8 +2626,6 @@ test_unpushed_ship_done_is_blocked() {
 codex_local_only_case() {  # <name> <id> <harness> <status-line> -> echoes case dir
   local d
   d=$(new_case "$1")
-  mkdir -p "$d/config"
-  : > "$d/config/done-head-latch"
   make_repo_on_branch "$d/wt" "fm/$2"
   git -C "$d/wt" commit -q --allow-empty -m 'finished fix'
   make_fakebin "$d" >/dev/null
@@ -2656,20 +2654,19 @@ test_codex_local_only_done_latches_head() {
   pass "a proven Codex local-only done reads done and latches its head"
 }
 
-# Switch off (the default): a proven Codex done keeps the unknown pane reading
-# and latches nothing, exactly as before the opt-in existed.
-test_codex_done_without_switch_stays_unknown() {
+# A quiet Codex pane with a terminal done journal is finished without any
+# opt-in: the named-head gate and the resumed-work check still apply.
+test_codex_done_reads_done_without_a_switch() {
   reset_fakes
-  local d out
+  local d out sha
   d=$(codex_local_only_case codex-off codexoff codex 'done: ready in branch fm/codexoff')
-  rm -f "$d/config/done-head-latch"
+  sha=$(git -C "$d/wt" rev-parse HEAD)
   out=$(run_crew_state "$d" codexoff)
-  assert_contains "$out" "state: unknown" "without config/done-head-latch a Codex done stays unknown"
-  assert_contains "$out" "source: pane" "without the switch the pane source is kept"
-  assert_not_contains "$out" "done claim refused" "without the switch the done claim is not judged"
-  ! grep -q '^local_done_head=' "$d/state/codexoff.meta" \
-    || fail "without the switch no head may be latched"
-  pass "without config/done-head-latch a Codex done stays unknown and latches nothing"
+  assert_contains "$out" "state: done" "a quiet Codex done reads done without a config switch"
+  assert_contains "$out" "source: status-log" "the quiet Codex done verdict comes from the journal"
+  [ "$(grep '^local_done_head=' "$d/state/codexoff.meta")" = "local_done_head=$sha" ] \
+    || fail "a quiet Codex done must latch its head: $(cat "$d/state/codexoff.meta")"
+  pass "a quiet Codex done reads done and latches its head without a config switch"
 }
 
 test_codex_unfinished_records_no_head() {
@@ -2687,18 +2684,17 @@ test_codex_unfinished_records_no_head() {
   pass "an unfinished Codex worker records no head and stays unknown"
 }
 
-test_codex_failed_without_the_latch_reads_failed() {
+test_codex_failed_reads_failed() {
   reset_fakes
   local d out
   d=$(codex_local_only_case codex-failed codexfailed codex 'failed: build broke on the branch')
-  rm -f "$d/config/done-head-latch"
   out=$(run_crew_state "$d" codexfailed)
-  assert_contains "$out" "state: failed" "a Codex failed journal with a quiet pane reads failed without the latch"
+  assert_contains "$out" "state: failed" "a Codex failed journal with a quiet pane reads failed"
   assert_contains "$out" "source: status-log" "the Codex failed verdict comes from the journal"
   assert_not_contains "$out" "state: unknown" "a quiet Codex failed verdict is not unknown"
   ! grep -q '^local_done_head=' "$d/state/codexfailed.meta" \
     || fail "a Codex failed verdict must not latch a done head"
-  pass "a quiet Codex failed journal reads failed without bypassing the done latch"
+  pass "a quiet Codex failed journal reads failed"
 }
 
 test_codex_unproven_done_stays_unknown() {
@@ -7428,9 +7424,9 @@ test_coarse_run_does_not_probe_other_branch_ci_log_for_ready_status
 test_other_branch_run_ignored
 test_unpushed_ship_done_is_blocked
 test_codex_local_only_done_latches_head
-test_codex_done_without_switch_stays_unknown
+test_codex_done_reads_done_without_a_switch
 test_codex_unfinished_records_no_head
-test_codex_failed_without_the_latch_reads_failed
+test_codex_failed_reads_failed
 test_codex_unproven_done_stays_unknown
 test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable

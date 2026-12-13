@@ -153,14 +153,14 @@
 #      terminal outcome by bin/fm-inactive-reconcile.sh. A false SUCCESS is the
 #      worse of the two mistakes, because nobody goes looking, so the currency
 #      test is the same in both directions: a later run on this branch that
-#      cannot be bound here is reported as unknown - history, but no proof of
-#      the present. A FAILED reading is additionally answered from a newer
+#      cannot be bound here leaves the present unprovable - history, but no
+#      proof of the present - except that a later COMPLETED row still lets the
+#      crew's own terminal `done:` plus a quiet session publish the finished
+#      verdict. A FAILED reading is additionally answered from a newer
 #      record where one states a terminal outcome for this worktree: a later
 #      COMPLETED run the ledger proves is current, or the ledger's own FAILED
 #      verdict; a later CANCELLED row carries no verdict, so it leaves the
-#      failure unprovable (unknown) like any other unbindable row. A DONE
-#      reading claims no such verdict, because unknown is already the whole
-#      answer a contradicted success may publish.
+#      failure unprovable (unknown) like any other unbindable row.
 #      Because the ledger has no run ID,
 #      an equal head does not identify a rerun; a terminal row supplies newer
 #      truth when its observable status, head, or PR differs. Nothing else does,
@@ -178,7 +178,8 @@
 #      failure was hidden or a crew's mid-run word was minted as a terminal
 #      verdict. The reader now claims no ordering between the log and the run:
 #      where a later ledger row leaves the current state unprovable it answers
-#      unknown, and otherwise the failed reading stands.
+#      unknown, except the terminal-done-plus-quiet-session case under a later
+#      COMPLETED row, and otherwise the failed reading stands.
 #      Independently of outcome, a terminal reading publishes a PR only when the
 #      current-run evidence still attributes that reading, or when the ledger
 #      offers no row for this branch at all: an absent row is absence of
@@ -219,10 +220,11 @@
 #      proven historical head, or kind=scout): fall back to the recorded
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
-#      `resolved` never become current state or detail. With config/done-head-latch
-#      set, a Codex pane, which is unverified by design, stays unknown except
-#      that a ship `done:` the named-head gate accepts reads done from the
-#      status log and latches a local-only head.
+#      `resolved` never become current state or detail. A quiet verdict permits
+#      a terminal `done:`/`failed:` journal to supply the finished verdict. A
+#      Codex pane, unverified by design, uses that same finished decision; its
+#      done claim also runs the named-head gate and the resumed-work check, and
+#      latches a local-only head only when the gate accepts.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -234,9 +236,8 @@
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
 # Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex pane when config/done-head-latch is set. Always
-# exits 0 on a successful read regardless of state; exit 2 only on a usage
-# error (no id).
+# runs for an accepted Codex pane done claim. Always exits 0 on a successful
+# read regardless of state; exit 2 only on a usage error (no id).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1731,12 +1732,6 @@ if [ "$KIND" != secondmate ]; then
         if [ "$(crew_finished_terminal "$LOG" "$KIND" "$BUSY_VERDICT")" = failed ]; then
           emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
         fi
-      else
-        emit_finished_terminal "$BUSY_VERDICT" "harness state unavailable ($BUSY_VERDICT)"
-      fi
-      # Opt-in (config/done-head-latch, docs/configuration.md): without it the
-      # unknown pane verdict stops here, exactly as before.
-      if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
         # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
         # negotiation), so its pane can never read idle. A ship done: needs no
         # pane verdict: the named-head gate proves it on its own and latches a
@@ -1745,8 +1740,7 @@ if [ "$KIND" != secondmate ]; then
         # The pane cannot show a worker that resumed after done:, so the claim
         # is judged only while the worktree is clean and the done: line is
         # still the log's last line; otherwise nothing is gated or latched.
-        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
-          && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
+        if fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
           if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
             || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
@@ -1756,6 +1750,8 @@ if [ "$KIND" != secondmate ]; then
           fi
           emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"
         fi
+      else
+        emit_finished_terminal "$BUSY_VERDICT" "harness state unavailable ($BUSY_VERDICT)"
       fi
       emit unknown pane "harness state unavailable ($BUSY_VERDICT)"
       ;;
