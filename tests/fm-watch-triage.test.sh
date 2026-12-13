@@ -2464,13 +2464,13 @@ test_finished_parked_redraw_absorbed() {
 
 # The bound is not opt-in: a finished lane's redraw is absorbed with no config
 # file present, with exactly one alarm for the whole record. The harnesses here
-# include one whose own adapter writes a settled idle record and one with no
-# busy record at all; both produce no live turn.
+# include adapters with a settled idle record, one with no busy record, and one
+# whose regex fallback cannot tell either way; all produce no live turn.
 test_finished_parked_bound_needs_no_switch() {
   local harness redraw state
   redraw="$TMP_ROOT/finished-parked-default-redraw.txt"
   printf 'finished, sitting at the prompt (redrawn)' > "$redraw"
-  for harness in pi claude ''; do
+  for harness in pi claude agy ''; do
     if finished_parked_redraw_alarms "finished-parked-default-$harness" 'done: ready in branch fm/parked' \
       'state: done · source: status-log · ready report accepted' "$redraw" "$harness"; then
       fail "finished-parked default ($harness): the redraw of a finished lane alarmed again"

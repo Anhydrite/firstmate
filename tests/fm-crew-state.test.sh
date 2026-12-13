@@ -6903,8 +6903,8 @@ test_terminal_journal_with_quiet_session_reads_finished() {
   out=$(run_crew_state "$d" finquiet)
   assert_contains "$out" 'code identity unverified' 'the fixture reaches the unverifiable run-step shape'
   assert_not_contains "$out" 'state: unknown' 'a terminal journal with a quiet session is not unknown'
-  assert_contains "$out" 'state: done' 'the attributed completed run outranks a stale failed journal'
-  assert_not_contains "$out" 'state: failed' 'the stale journal failure is not published over the completed run'
+  assert_contains "$out" 'state: failed' 'the journal terminal event is the finished verdict'
+  assert_not_contains "$out" 'state: done' 'an unverified completed run does not override the journal failure'
   assert_contains "$out" 'source: status-log' 'the finished verdict still comes through the crew journal boundary'
 
   printf 'done: implementation complete\n' > "$d/state/finquiet.status"
@@ -6916,9 +6916,9 @@ branch_sync:
   state: synced"
   FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS"
   out=$(run_crew_state "$d" finquiet)
-  assert_contains "$out" 'state: failed' 'the attributed failed run outranks a stale done journal'
-  assert_not_contains "$out" 'state: done' 'the stale journal done is not published over the failed run'
-  pass 'a terminal run outcome outranks the journal when the two disagree'
+  assert_contains "$out" 'state: done' 'the journal terminal event stays the finished verdict'
+  assert_not_contains "$out" 'state: failed' 'an unverified failed run does not override the journal done'
+  pass 'a terminal journal with a quiet session reads finished'
 }
 
 # A quiet session is not only an exact idle record: a harness with no busy
@@ -6929,7 +6929,8 @@ test_terminal_journal_with_unrecorded_or_closed_session_reads_finished() {
   d=$FINISHED_CASE_DIR
   fm_write_meta "$d/state/finunrecorded.meta" "window=fm:fm-finunrecorded" "worktree=$d/wt" "kind=ship"
   out=$(run_crew_state "$d" finunrecorded)
-  assert_contains "$out" 'state: done' 'a terminal journal with no busy record reads finished'
+  assert_contains "$out" 'state: failed' 'a terminal journal with no busy record reads finished'
+  assert_not_contains "$out" 'state: unknown' 'an unrecorded session is not unknown'
   assert_contains "$out" 'source: status-log' 'the unrecorded finished verdict comes through the journal boundary'
 
   reset_fakes
@@ -6938,9 +6939,19 @@ test_terminal_journal_with_unrecorded_or_closed_session_reads_finished() {
   fm_write_meta "$d/state/fingone.meta" "window=fm:fm-fingone" "worktree=$d/wt" "kind=ship" "harness=grok"
   FM_FAKE_TMUX_MISSING=1
   out=$(run_crew_state "$d" fingone)
-  assert_contains "$out" 'state: done' 'a terminal journal with a closed endpoint reads finished'
+  assert_contains "$out" 'state: failed' 'a terminal journal with a closed endpoint reads finished'
+  assert_not_contains "$out" 'state: unknown' 'a closed endpoint is not unknown'
   assert_contains "$out" 'source: status-log' 'the closed-session finished verdict comes through the journal boundary'
-  pass 'a terminal journal with an unrecorded or closed session reads finished'
+
+  reset_fakes
+  make_finished_journal_case fincanttell
+  d=$FINISHED_CASE_DIR
+  fm_write_meta "$d/state/fincanttell.meta" "window=fm:fm-fincanttell" "worktree=$d/wt" "kind=ship" "harness=agy"
+  out=$(run_crew_state "$d" fincanttell)
+  assert_contains "$out" 'state: failed' 'a terminal journal with a can't-tell harness verdict reads finished'
+  assert_not_contains "$out" 'state: unknown' 'a can't-tell harness verdict is not unknown'
+  assert_contains "$out" 'source: status-log' 'the can't-tell finished verdict comes through the journal boundary'
+  pass 'a terminal journal with an unrecorded, closed, or can't-tell session reads finished'
 }
 
 test_terminal_journal_with_a_producing_session_stays_working() {
