@@ -6940,6 +6940,77 @@ test_terminal_journal_with_a_producing_session_stays_working() {
   pass 'a terminal journal never outranks a session that still produces'
 }
 
+# A terminal journal and a quiet session are not enough while the crew's own
+# validation run is PARKED at a gate: the gate is still owed an answer, so the
+# finished fallback must not hide it.
+test_terminal_journal_with_quiet_session_keeps_a_parked_run_visible() {
+  local d out
+  make_finished_journal_case finpark
+  d=$FINISHED_CASE_DIR
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" finpark
+  FM_FAKE_AXI_HOME="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  \"01RUN\",fm/feat-finpark,running,$FM_FAKE_RUN_HEAD,\"\""
+  FM_FAKE_AXI_STATUS="$(run_parked fm/feat-finpark)
+branch_sync:
+  state: synced"
+  FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS"
+  FM_FAKE_RUNS_LIST=""
+  out=$(run_crew_state "$d" finpark)
+  assert_contains "$out" 'code identity unverified' 'the fixture reaches the unverifiable run-step shape'
+  assert_contains "$out" 'state: unknown' 'a terminal journal never hides a parked run'
+  assert_not_contains "$out" 'state: failed' 'the parked gate is not reported as finished'
+  pass 'a parked run keeps its gate even when the journal is terminal and the session is quiet'
+}
+
+# The same fallback must also yield to a live replacement run that only the
+# branch ledger proves, when the reported run itself is terminal.
+test_terminal_journal_with_quiet_session_keeps_a_live_replacement_visible() {
+  local d head short out
+  make_finished_journal_case finreplace
+  d=$FINISHED_CASE_DIR
+  head=$(git -C "$d/wt" rev-parse HEAD)
+  short=$(git -C "$d/wt" rev-parse --short=8 HEAD)
+  FM_FAKE_RUN_HEAD=$head
+  FM_FAKE_AXI_HOME=""
+  FM_FAKE_AXI_STATUS="$(run_failed_with_pr fm/feat-finreplace https://github.com/o/r/pull/1)"
+  FM_FAKE_AXI_STATUS_RUN=""
+  FM_FAKE_RUNS_LIST="$(cat <<EOF
+  running    fm/feat-finreplace f0f0f0f0  $(ledger_stamp_minutes_ago 5)
+  failed     fm/feat-finreplace ${short}  $(ledger_stamp_minutes_ago 60)
+EOF
+)"
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" finreplace
+  out=$(run_crew_state "$d" finreplace)
+  assert_contains "$out" 'replacement run identity unavailable' 'the fixture reaches the live-replacement shape'
+  assert_contains "$out" 'state: unknown' 'a terminal journal never hides a live replacement run'
+  assert_not_contains "$out" 'state: failed' 'the live replacement is not reported as finished'
+  assert_not_contains "$out" 'pull/1' 'the stale terminal run does not publish its PR'
+  pass 'a live replacement run keeps the finished fallback from publishing a stale failure'
+}
+
+# The inventory itself can prove live runs even when the bare status record is
+# terminal: two competing live rows settle nothing, so the finished fallback
+# must not publish the stale terminal journal.
+test_terminal_journal_with_quiet_session_keeps_competing_live_runs_visible() {
+  local d out
+  make_competing_runs_case fincompeting running running
+  d=$TMP_ROOT/fincompeting
+  printf 'harness=claude\n' >> "$d/state/competing.meta"
+  printf 'failed: build broke on the branch\n' > "$d/state/competing.status"
+  FM_FAKE_AXI_STATUS="$(run_failed fm/competing)"
+  FM_FAKE_AXI_STATUS_RUN=""
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" competing
+  out=$(run_crew_state "$d" competing)
+  assert_contains "$out" 'competing live runs' 'the fixture reaches the competing-live-runs shape'
+  assert_contains "$out" 'state: unknown' 'a terminal journal never hides competing live runs'
+  assert_not_contains "$out" 'state: failed' 'competing live runs are not reported as finished'
+  pass 'competing live runs keep the finished fallback from publishing a stale failure'
+}
+
 captured_axi_status() {  # <capture> [branch] [run-id]
   awk -v branch="${2:-fm/competing}" -v id="${3:-01NEW}" -v head="$FM_FAKE_RUN_HEAD" '
     /^  id:/ { print "  id: \"" id "\""; next }
@@ -7303,5 +7374,8 @@ test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_terminal_journal_with_quiet_session_reads_finished
 test_terminal_journal_with_a_producing_session_stays_working
+test_terminal_journal_with_quiet_session_keeps_a_parked_run_visible
+test_terminal_journal_with_quiet_session_keeps_a_live_replacement_visible
+test_terminal_journal_with_quiet_session_keeps_competing_live_runs_visible
 
 echo "all fm-crew-state tests passed"
