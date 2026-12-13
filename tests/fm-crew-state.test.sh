@@ -7011,6 +7011,88 @@ test_terminal_journal_with_quiet_session_keeps_competing_live_runs_visible() {
   pass 'competing live runs keep the finished fallback from publishing a stale failure'
 }
 
+# A live selected run whose head this copy cannot resolve stays active even
+# when the daemon answers down, so the terminal journal must not finish it.
+test_terminal_journal_with_quiet_session_keeps_live_selected_run_visible() {
+  local d out
+  make_finished_journal_case finliveselected
+  d=$FINISHED_CASE_DIR
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" finliveselected
+  FM_FAKE_AXI_HOME="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  \"01RUN\",fm/feat-finliveselected,running,$FM_FAKE_RUN_HEAD,\"\""
+  FM_FAKE_AXI_STATUS="$(run_running fm/feat-finliveselected)
+branch_sync:
+  state: synced"
+  FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS"
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_DAEMON_DOWN=1
+  out=$(run_crew_state "$d" finliveselected)
+  assert_contains "$out" 'code identity unverified' 'the fixture reaches the unverifiable selected-run shape'
+  assert_contains "$out" 'state: unknown' 'a terminal journal never finishes a live selected run'
+  assert_not_contains "$out" 'state: failed' 'the live selected run is not reported as finished'
+  pass 'a live selected run outranks the terminal journal even with a dead daemon'
+}
+
+# An active candidate found while ordering a replacement run is also positive
+# active evidence, even when the reported run itself is executing under a daemon
+# that answers down.
+test_terminal_journal_with_quiet_session_keeps_active_candidate_visible() {
+  local d head short out
+  d=$(new_case fincandidate)
+  make_repo_on_branch "$d/wt" fm/feat-fincandidate
+  head=$(git -C "$d/wt" rev-parse HEAD)
+  short=$(git -C "$d/wt" rev-parse --short=8 HEAD)
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/fincandidate.meta" "window=fm:fm-fincandidate" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'failed: build broke on the branch\n' > "$d/state/fincandidate.status"
+  FM_FAKE_RUN_HEAD=$head
+  FM_FAKE_AXI_HOME="count: 3 of 3 total
+runs[3]{id,branch,status,head,pr}:
+  \"01SEL\",fm/feat-fincandidate,completed,$short,\"\"
+  \"01REP\",fm/feat-fincandidate,running,$short,\"\"
+  \"01LIVE\",fm/feat-fincandidate,running,$short,\"\""
+  FM_FAKE_AXI_STATUS="$(run_running fm/feat-fincandidate | sed 's/01RUN/01REP/')"
+  FM_FAKE_AXI_STATUS_RUN_01SEL="$(run_passed fm/feat-fincandidate | sed 's/01RUN/01SEL/')"
+  FM_FAKE_AXI_STATUS_RUN_01REP="$FM_FAKE_AXI_STATUS"
+  FM_FAKE_AXI_STATUS_RUN_01LIVE="$(run_running fm/feat-fincandidate | sed 's/01RUN/01LIVE/')"
+  export FM_FAKE_AXI_STATUS_RUN_01SEL FM_FAKE_AXI_STATUS_RUN_01REP FM_FAKE_AXI_STATUS_RUN_01LIVE
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_DAEMON_DOWN=1
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" fincandidate
+  out=$(run_crew_state "$d" fincandidate)
+  unset FM_FAKE_AXI_STATUS_RUN_01SEL FM_FAKE_AXI_STATUS_RUN_01REP FM_FAKE_AXI_STATUS_RUN_01LIVE
+  assert_contains "$out" 'competing live runs' 'the fixture reaches the active-candidate shape'
+  assert_contains "$out" 'state: unknown' 'a terminal journal never finishes an active candidate run'
+  assert_not_contains "$out" 'state: failed' 'the active candidate is not reported as finished'
+  pass 'an active candidate run outranks the terminal journal even with a dead daemon'
+}
+
+# The inventory-unavailable path must consult the runs ledger before publishing
+# a finished verdict: a live same-branch row there is still an active run.
+test_terminal_journal_with_quiet_session_keeps_ledger_run_visible_when_inventory_is_unavailable() {
+  local d short out
+  make_finished_journal_case finledgerunavail
+  d=$FINISHED_CASE_DIR
+  short=$(git -C "$d/wt" rev-parse --short=8 HEAD)
+  FM_FAKE_AXI_HOME=$'\n'
+  FM_FAKE_AXI_STATUS_RUN=""
+  FM_FAKE_RUNS_LIST="$(cat <<EOF
+  running    fm/feat-finledgerunavail f0f0f0f0  $(ledger_stamp_minutes_ago 5)
+  failed     fm/feat-finledgerunavail ${short}  $(ledger_stamp_minutes_ago 60)
+EOF
+)"
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" finledgerunavail
+  out=$(run_crew_state "$d" finledgerunavail)
+  assert_contains "$out" 'run inventory unavailable' 'the fixture reaches the unavailable-inventory shape'
+  assert_contains "$out" 'state: unknown' 'a live ledger row keeps the terminal journal from finishing'
+  assert_not_contains "$out" 'state: failed' 'the live ledger run is not reported as finished'
+  pass 'the unavailable-inventory fallback reads the live runs ledger before finishing'
+}
+
 captured_axi_status() {  # <capture> [branch] [run-id]
   awk -v branch="${2:-fm/competing}" -v id="${3:-01NEW}" -v head="$FM_FAKE_RUN_HEAD" '
     /^  id:/ { print "  id: \"" id "\""; next }
@@ -7377,5 +7459,8 @@ test_terminal_journal_with_a_producing_session_stays_working
 test_terminal_journal_with_quiet_session_keeps_a_parked_run_visible
 test_terminal_journal_with_quiet_session_keeps_a_live_replacement_visible
 test_terminal_journal_with_quiet_session_keeps_competing_live_runs_visible
+test_terminal_journal_with_quiet_session_keeps_live_selected_run_visible
+test_terminal_journal_with_quiet_session_keeps_active_candidate_visible
+test_terminal_journal_with_quiet_session_keeps_ledger_run_visible_when_inventory_is_unavailable
 
 echo "all fm-crew-state tests passed"

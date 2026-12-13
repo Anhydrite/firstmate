@@ -489,11 +489,14 @@ emit_unverified_run_step() {  # <detail> [crew-run-active]
       && [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ] \
       && fm_nm_run_is_active "$RUN_OUT" \
       && { fm_nm_run_is_parked "$RUN_OUT" || ! nm_daemon_answered_down; }; }; then
-    verb=$(crew_finished_terminal "$LOG" "$KIND" "$(crew_busy_verdict "$BACKEND_TARGET")")
-    case "$verb" in
-      done)   emit_ship_status_done "$1" ;;
-      failed) emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}$1" ;;
-    esac
+    runs_list_once
+    if [ "$(fm_nm_run_status_class "$(fm_nm_runs_status_for_worktree "$WT" "$CREW_BRANCH" "$RUNS_LIST")")" != live ]; then
+      verb=$(crew_finished_terminal "$LOG" "$KIND" "$(crew_busy_verdict "$BACKEND_TARGET")")
+      case "$verb" in
+        done)   emit_ship_status_done "$1" ;;
+        failed) emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}$1" ;;
+      esac
+    fi
   fi
   emit unknown run-step "$1"
 }
@@ -1246,7 +1249,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                 candidate_detail=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status --run "$candidate_id") || candidate_detail=
                 [ "$candidate_id" = "$selected_id" ] && selected_detail=$candidate_detail
                 if [ -n "$candidate_detail" ] && fm_nm_run_is_active "$candidate_detail"; then
-                  emit_unverified_run_step "competing live runs; run ids: $candidate_ids"
+                  emit_unverified_run_step "competing live runs; run ids: $candidate_ids" 1
                 fi
                 candidate_head=$(strip_quotes "$(fm_nm_field "$candidate_detail" head)")
                 if [ -z "$runs_ledger" ] && [ -n "$candidate_head" ] && [ "${candidate_head:0:7}" != "${reported_head:0:7}" ]; then
@@ -1304,7 +1307,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
               RUN_DEAD_DAEMON="no-mistakes daemon unreachable; last run record $(strip_quotes "$(nm_field status)") - unverified"
             fi
           else
-            emit_unverified_run_step "selected run code identity unverified; run ids: $candidate_ids"
+            emit_unverified_run_step "selected run code identity unverified; run ids: $candidate_ids" "$selected_run_active"
           fi
         fi
         SELECTED_RUN_ID=$selected_id
