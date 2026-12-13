@@ -1643,21 +1643,14 @@ if [ "$HAVE_RUN" = 1 ]; then
           ;;
       esac
     fi
-    case "$NEWEST_STATUS" in
-      '') ;;
-      completed)
-        if [ "$NEWEST_ROW_AGREES" != 1 ] && [ "$LOG_VERB" = done ]; then
-          emit_unverified_run_step \
-            "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
-        fi
-        [ "$NEWEST_ROW_AGREES" = 1 ] || emit unknown run-step \
-          "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
-        ;;
-      *)
-        [ "$NEWEST_ROW_AGREES" = 1 ] || emit unknown run-step \
-          "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
-        ;;
-    esac
+    if [ -n "$NEWEST_STATUS" ] && [ "$NEWEST_ROW_AGREES" != 1 ]; then
+      UNBOUND_DETAIL="the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
+      if [ "$NEWEST_STATUS" = completed ] && [ "$LOG_VERB" = done ]; then
+        emit_unverified_run_step "$UNBOUND_DETAIL"
+      else
+        emit unknown run-step "$UNBOUND_DETAIL"
+      fi
+    fi
   fi
 
   if [ "$RUN_STATE" = unknown ] && [ "$RUN_DEAD_INSTRUMENT" = 1 ]; then
