@@ -1718,15 +1718,20 @@ fi
 # state is not meaningful for them; read their state from the status log only.
 # Only an exact busy verdict reports working here. An idle verdict, or a quiet
 # verdict whose finished decision proves a terminal journal, permits the
-# status-log fallback below; Codex keeps its own gated path. Missing,
-# malformed, stale, or unverified semantic state otherwise remains unknown.
+# status-log fallback below; Codex's done path keeps its own gated opt-in while
+# its failed verdict uses the same finished decision. Missing, malformed,
+# stale, or unverified semantic state otherwise remains unknown.
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;
     *)
-      if [ "$BUSY_VERDICT" != "unknown codex-unverified" ]; then
+      if [ "$BUSY_VERDICT" = "unknown codex-unverified" ]; then
+        if [ "$(crew_finished_terminal "$LOG" "$KIND" "$BUSY_VERDICT")" = failed ]; then
+          emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
+        fi
+      else
         emit_finished_terminal "$BUSY_VERDICT" "harness state unavailable ($BUSY_VERDICT)"
       fi
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the

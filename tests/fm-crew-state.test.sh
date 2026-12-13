@@ -2687,6 +2687,20 @@ test_codex_unfinished_records_no_head() {
   pass "an unfinished Codex worker records no head and stays unknown"
 }
 
+test_codex_failed_without_the_latch_reads_failed() {
+  reset_fakes
+  local d out
+  d=$(codex_local_only_case codex-failed codexfailed codex 'failed: build broke on the branch')
+  rm -f "$d/config/done-head-latch"
+  out=$(run_crew_state "$d" codexfailed)
+  assert_contains "$out" "state: failed" "a Codex failed journal with a quiet pane reads failed without the latch"
+  assert_contains "$out" "source: status-log" "the Codex failed verdict comes from the journal"
+  assert_not_contains "$out" "state: unknown" "a quiet Codex failed verdict is not unknown"
+  ! grep -q '^local_done_head=' "$d/state/codexfailed.meta" \
+    || fail "a Codex failed verdict must not latch a done head"
+  pass "a quiet Codex failed journal reads failed without bypassing the done latch"
+}
+
 test_codex_unproven_done_stays_unknown() {
   reset_fakes
   local d out
@@ -7416,6 +7430,7 @@ test_unpushed_ship_done_is_blocked
 test_codex_local_only_done_latches_head
 test_codex_done_without_switch_stays_unknown
 test_codex_unfinished_records_no_head
+test_codex_failed_without_the_latch_reads_failed
 test_codex_unproven_done_stays_unknown
 test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
