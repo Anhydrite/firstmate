@@ -6948,10 +6948,10 @@ test_terminal_journal_with_unrecorded_or_closed_session_reads_finished() {
   d=$FINISHED_CASE_DIR
   fm_write_meta "$d/state/fincanttell.meta" "window=fm:fm-fincanttell" "worktree=$d/wt" "kind=ship" "harness=agy"
   out=$(run_crew_state "$d" fincanttell)
-  assert_contains "$out" 'state: failed' 'a terminal journal with a can't-tell harness verdict reads finished'
-  assert_not_contains "$out" 'state: unknown' 'a can't-tell harness verdict is not unknown'
-  assert_contains "$out" 'source: status-log' 'the can't-tell finished verdict comes through the journal boundary'
-  pass 'a terminal journal with an unrecorded, closed, or can't-tell session reads finished'
+  assert_contains "$out" 'state: failed' 'a terminal journal with a cannot-tell harness verdict reads finished'
+  assert_not_contains "$out" 'state: unknown' 'a cannot-tell harness verdict is not unknown'
+  assert_contains "$out" 'source: status-log' 'the cannot-tell finished verdict comes through the journal boundary'
+  pass 'a terminal journal with an unrecorded, closed, or cannot-tell session reads finished'
 }
 
 test_terminal_journal_with_a_producing_session_stays_working() {
