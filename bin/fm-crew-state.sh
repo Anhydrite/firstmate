@@ -222,9 +222,10 @@
 #      when its verb maps to a recognized run-state. Decision-only events such as
 #      `resolved` never become current state or detail. A quiet verdict permits
 #      a terminal `done:`/`failed:` journal to supply the finished verdict. A
-#      Codex pane, unverified by design, uses that same finished decision; its
-#      done claim also runs the named-head gate and the resumed-work check, and
-#      latches a local-only head only when the gate accepts.
+#      Codex pane, unverified by design, uses that same finished decision for a
+#      `failed:` journal, while its done claim runs the named-head gate and the
+#      resumed-work check, and latches a local-only head only when the gate
+#      accepts.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -1723,9 +1724,10 @@ fi
 # state is not meaningful for them; read their state from the status log only.
 # Only an exact busy verdict reports working here. An idle verdict, or a quiet
 # verdict whose finished decision proves a terminal journal, permits the
-# status-log fallback below; Codex's done path keeps its own gated opt-in while
-# its failed verdict uses the same finished decision. Missing, malformed,
-# stale, or unverified semantic state otherwise remains unknown.
+# status-log fallback below; Codex's done path keeps its own named-head gate and
+# resumed-work check while its failed verdict uses the same finished decision.
+# Missing, malformed, stale, or unverified semantic state otherwise remains
+# unknown.
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
