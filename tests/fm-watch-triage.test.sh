@@ -2464,13 +2464,13 @@ test_finished_parked_redraw_absorbed() {
 
 # The bound is not opt-in: a finished lane's redraw is absorbed with no config
 # file present, with exactly one alarm for the whole record. The harnesses here
-# are the ones whose own adapter writes a settled idle record; an unrecorded
-# harness has no idle verdict, so the bound still refuses it.
+# include one whose own adapter writes a settled idle record and one with no
+# busy record at all; both produce no live turn.
 test_finished_parked_bound_needs_no_switch() {
   local harness redraw state
   redraw="$TMP_ROOT/finished-parked-default-redraw.txt"
   printf 'finished, sitting at the prompt (redrawn)' > "$redraw"
-  for harness in pi claude; do
+  for harness in pi claude ''; do
     if finished_parked_redraw_alarms "finished-parked-default-$harness" 'done: ready in branch fm/parked' \
       'state: done · source: status-log · ready report accepted' "$redraw" "$harness"; then
       fail "finished-parked default ($harness): the redraw of a finished lane alarmed again"
@@ -2570,12 +2570,7 @@ test_finished_parked_refusals_name_their_signal() {
     || fail "a done lane with a visible background run still going stopped alarming on a redraw"
   finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" \
     'no visible background work: the pane shows Claude background-task exit picker'
-  # No busy-state record at all is no idle verdict, so it cannot be parked.
-  finished_parked_redraw_alarms refuse-unknown-verdict 'done: ready in branch fm/parked' \
-    'state: done · source: status-log · ready in branch fm/parked' "$redraw" '' \
-    || fail "a done lane with no recognised idle verdict stopped alarming on a redraw"
-  finished_parked_refusal_logged "$FINISHED_PARKED_CASE_STATE" 'idle pane: busy-state verdict is unknown missing'
-  pass "finished-and-parked exemption is refused, with the refusing signal logged, for open decisions, blockers, background work, and unrecognised verdicts"
+  pass "finished-and-parked exemption is refused, with the refusing signal logged, for open decisions, blockers, and background work"
 }
 
 # --- stale pane, STALE terminal status overridden by an active run: absorbed ---

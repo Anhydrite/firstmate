@@ -3369,8 +3369,9 @@ captain_call_stale_bound() {  # <window-key> <task>
 #     worker has not answered is still the worker's to act on. Any running,
 #     fixing, or parked run, any declared wait, and any refused ready report
 #     reads as something else here;
-#   - idle pane: the semantic busy-state contract (bin/fm-busy-lib.sh) gives an
-#     exact idle verdict; busy, unknown, dead, or anything unrecognised refuses;
+#   - idle pane: the semantic busy-state contract (bin/fm-busy-lib.sh) gives a
+#     quiet verdict (crew_session_quiet in bin/fm-classify-lib.sh); busy and the
+#     unknown verdicts that describe a live-but-parked session refuse;
 #   - no open decision or blocker: the status log's decision fold holds nothing;
 #   - no visible background work: the pane shows no blocking dialog, such as
 #     Claude's background-task exit picker.
@@ -3405,10 +3406,7 @@ finished_parked_stale_bound() {  # <window-key> <task> <tail40> <crew-state-line
   fi
   if [ -z "$refused" ]; then
     busy=$(fm_busy_classify_meta "$STATE/$task.meta" "$task" "$STATE" "$tail40")
-    case "$busy" in
-      idle\ *) ;;
-      *) refused="idle pane: busy-state verdict is ${busy:-empty}" ;;
-    esac
+    crew_session_quiet "$busy" || refused="idle pane: busy-state verdict is ${busy:-empty}"
   fi
   if [ -z "$refused" ] && [ -n "$(status_open_decisions "$STATE/$task.status")" ]; then
     refused="no open decision or blocker: the status log still holds one open"

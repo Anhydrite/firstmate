@@ -3236,22 +3236,38 @@ stale_is_terminal() {  # <window> <state>
 #     an open decision or a declared wait first, so a lane that still owes an
 #     answer or waits on a known external condition is never finished here;
 #   - the caller's own session measurement proves the worker is not producing a
-#     live turn: <busy-verdict> is exactly `idle` from the semantic busy-state
-#     contract (bin/fm-busy-lib.sh). A busy, unknown, or dead verdict refuses,
-#     so an unreadable session is never read as a finished one.
+#     live turn: <busy-verdict> is quiet (crew_session_quiet below). A busy
+#     verdict refuses, while a closed endpoint or a harness with no semantic
+#     turn record is quiet because it cannot produce a live turn here.
 # A run that is still executing is the caller's own check, because only the
 # caller knows its run evidence: a terminal journal line never outranks a
-# session that is still working.
-crew_finished_terminal() {  # <status-file> <kind> <busy-verdict>
+# session that is still working. When the caller also has a terminal verdict
+# from the attributed run, that verdict outranks the journal's verb.
+crew_finished_terminal() {  # <status-file> <kind> <busy-verdict> [run-verdict]
   local line verb
-  case "${3:-}" in
-    idle|idle\ *) ;;
-    *) return 1 ;;
-  esac
+  crew_session_quiet "${3:-}" || return 1
   line=$(status_current_line "$1" "$2")
   status_line_verb "$line" verb
   case "$verb" in
-    done|failed) printf '%s\n' "$verb" ;;
+    done|failed) ;;
     *) return 1 ;;
   esac
+  case "${4:-}" in
+    done|failed) printf '%s\n' "$4" ;;
+    *) printf '%s\n' "$verb" ;;
+  esac
+}
+
+# crew_session_quiet: 0 when a busy-state verdict proves the session is not
+# producing a live turn. Idle and dead endpoints are quiet, and so are the
+# unknown verdicts that mean no turn measurement exists at all (a closed or
+# unreadable endpoint, a harness with no busy record, or an unverified native
+# source). Unknown verdicts that positively describe a live-but-parked session
+# are not quiet.
+crew_session_quiet() {  # <busy-verdict>
+  case "${1:-}" in
+    idle|idle\ *|dead|dead\ *|unknown\ missing|unknown\ capture-failed|unknown\ kimi-unverified|unknown\ codex-unverified)
+      return 0 ;;
+  esac
+  return 1
 }

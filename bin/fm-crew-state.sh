@@ -481,9 +481,22 @@ crew_busy_verdict() {  # <target>
 # outranks a dead instrument, while an executing record from a daemon that
 # ANSWERED down is unverified evidence and does not. The caller passes 1 when
 # its own inventory or ledger proves an attributed run active even though
-# RUN_OUT does not carry that run.
+# RUN_OUT does not carry that run. When no run is active, an attributed run's
+# terminal verdict outranks the journal's.
 emit_unverified_run_step() {  # <detail> [crew-run-active]
-  local verb
+  local verb run_verb=''
+  if [ -n "$RUN_OUT" ] && [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ]; then
+    case "$(strip_quotes "$(nm_field outcome)")" in
+      passed) run_verb=done ;;
+      failed) run_verb=failed ;;
+      *)
+        case "$(strip_quotes "$(nm_field status)")" in
+          completed) run_verb=done ;;
+          failed) run_verb=failed ;;
+        esac
+        ;;
+    esac
+  fi
   if [ "${2:-0}" != 1 ] \
     && ! { [ -n "$RUN_OUT" ] \
       && [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ] \
@@ -491,7 +504,7 @@ emit_unverified_run_step() {  # <detail> [crew-run-active]
       && { fm_nm_run_is_parked "$RUN_OUT" || ! nm_daemon_answered_down; }; }; then
     runs_list_once
     if [ "$(fm_nm_run_status_class "$(fm_nm_runs_status_for_worktree "$WT" "$CREW_BRANCH" "$RUNS_LIST")")" != live ]; then
-      verb=$(crew_finished_terminal "$LOG" "$KIND" "$(crew_busy_verdict "$BACKEND_TARGET")")
+      verb=$(crew_finished_terminal "$LOG" "$KIND" "$(crew_busy_verdict "$BACKEND_TARGET")" "$run_verb")
       case "$verb" in
         done)   emit_ship_status_done "$1" ;;
         failed) emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}$1" ;;
