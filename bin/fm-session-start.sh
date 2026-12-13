@@ -725,7 +725,8 @@ if [ "$LOCK_RC" -ne 0 ]; then
     printf '●  %s\n' "$LOCK_OUT"
     printf '●  Skipping every mutating step: stale Herdr child cleanup,\n'
     printf '●  secondmate convergence, secondmate liveness, pending remote handoff retry,\n'
-    printf '●  X-mode artifacts, fleet sync, and wake-queue drain. Detect-only bootstrap\n'
+    printf '●  parked-gate responder arming, X-mode artifacts, fleet sync, and wake-queue\n'
+    printf '●  drain. Detect-only bootstrap\n'
     printf '●  diagnostics and the rest of this read-only-safe digest still ran below.\n'
     printf '●  Operate read-only until this resolves - do not spawn, steer, merge, or\n'
     printf '●  otherwise mutate fleet state from this session.\n'
@@ -796,6 +797,15 @@ if [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
 else
   printf '(silent - all good)\n'
+fi
+
+# A validation step that parks with a finding waits for a human answer, and a
+# home with nothing answering it idles that task for hours. Arm the parked-gate
+# responder once per session; it is idempotent, home-scoped, and answers only a
+# gate the pipeline itself reports as parked.
+if [ "$READ_ONLY" -eq 0 ] && [ "${FM_NM_RESPONDER_DISABLE:-0}" != 1 ]; then
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-nm-responder.sh" start >/dev/null 2>&1 || true
 fi
 
 # --- 3. wake-drain ---------------------------------------------------------

@@ -52,6 +52,11 @@ export FM_GATE_REFUSE_BYPASS=1
 # FM_TEST_HARNESS harness pin). Normal primary launches do not arm it, so a
 # leaked harness pin alone stays inert outside a suite.
 export FM_TEST_SEAM=1
+# Keep the session-start responder inert in every fixture: session-start suites
+# build homes whose state/*.meta names a live worktree, and an armed home-wide
+# daemon would call no-mistakes and write state into them. A test that proves
+# the arming itself unsets this.
+export FM_NM_RESPONDER_DISABLE=1
 
 # Clear the task-worker marker bin/fm-spawn.sh exports into ship and scout
 # panes. This suite builds git-init fixture repositories whose primary checkout

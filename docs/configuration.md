@@ -1078,6 +1078,15 @@ The optional local, gitignored `config/pipeline-spend` presence flag opts this h
 When the flag is absent, teardown skips recording and the recorder exits before reading task metadata, no-mistakes state, or the spend ledger.
 An existing ledger is left untouched while recording is disabled.
 
+## Night responder interval (config/nm-responder-interval)
+
+The optional local, gitignored `config/nm-responder-interval` file sets how often this home's armed [`bin/fm-nm-responder.sh`](../bin/fm-nm-responder.sh) scans its live task copies for a parked no-mistakes review or document gate.
+By default every non-read-only session start arms this responder, so a background process answers review and document gates by default; `fm-nm-responder.sh stop` disarms it only until the next session start.
+Set `FM_NM_RESPONDER_DISABLE=1` in a session start's environment to skip that arming.
+It reads decimal digits only; a value below 15 seconds or an unreadable file falls back to the 90-second default.
+The responder writes its pidfile to `state/.night-responder.pid` and its cycle log to `state/night-responder.log`, and `FM_STATE_OVERRIDE` or `FM_CONFIG_OVERRIDE` selects an alternate state or config directory exactly as for other home scripts.
+It answers only review and document gates, leaving ask-user findings and every other step to their owners.
+
 ## No-mistakes home resolver (config/nm-home-resolver)
 
 The optional local, gitignored `config/nm-home-resolver` file opts this home into finding each task's no-mistakes home through a site-provided resolver, for sites that run one no-mistakes daemon per isolated workspace, each against its own `NM_HOME`.
@@ -1085,8 +1094,9 @@ The home cannot be derived from a task copy's `no-mistakes` remote, because ever
 The file's first line is the absolute path of an executable the site provides; Firstmate calls it with the task copy's path as its only argument and never interprets the layout itself.
 When the resolver exits successfully within 5 seconds and prints exactly one line naming an existing directory by absolute path, that directory is exported as `NM_HOME` for that one call.
 
-Only host-side reads use it: current-state reads, pipeline-spend recording, the custody check, and teardown's parked-run lookup and `axi abort --run`, which read `axi status`, the `axi` overview, `axi logs`, `runs`, `daemon status`, and the state database.
-It never starts a daemon and never changes how runs are launched or driven, account routing, or no-mistakes' own `config.yaml`.
+Host-side reads and the armed parked-gate responder use it: current-state reads, pipeline-spend recording, the custody check, teardown's parked-run lookup and `axi abort --run`, and the responder's `axi status` and `axi respond` calls, which read `axi status`, the `axi` overview, `axi logs`, `runs`, `daemon status`, and the state database.
+The responder resolves a task copy's home the same way before answering, so its `axi respond` reaches the home that owns the run.
+It never starts a daemon, launches a run, changes account routing, or edits no-mistakes' own `config.yaml`.
 An explicit non-empty `NM_HOME` always wins and the resolver is not called.
 With the file absent, a first line that is not an absolute executable path, or a resolver that fails, times out, or prints anything else, every read uses the ambient home exactly as without the file.
 The file is a home-local site choice and is not inherited by secondmate homes; `bin/fm-nm-run-lib.sh` owns the exact resolution.

@@ -72,10 +72,12 @@ fm_nm_home_resolver_home() {  # <worktree>
 }
 
 # 0 when the `no-mistakes` arguments are a host read or a run-targeted abort,
-# the only calls the home resolver above may redirect: the bare `axi`
-# overview, `axi status`, `axi logs`, `runs`, `daemon status`, and
-# `axi abort --run <id>`. Anything else, such as starting or driving a run,
-# keeps the ambient home.
+# the only calls fm_nm_run_bounded may redirect through the home resolver
+# above: the bare `axi` overview, `axi status`, `axi logs`, `runs`,
+# `daemon status`, and `axi abort --run <id>`. Anything else, such as starting
+# or driving a run, keeps the ambient home; the armed parked-gate responder
+# resolves `axi status` and `axi respond` itself so its answer reaches the
+# run's home.
 fm_nm_home_resolver_applies() {  # <no-mistakes args...>
   case "${1:-}" in
     axi)
