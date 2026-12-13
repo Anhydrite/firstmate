@@ -482,8 +482,17 @@ crew_busy_verdict() {  # <target>
 # ANSWERED down is unverified evidence and does not. The caller passes 1 when
 # its own inventory or ledger proves an attributed run active even though
 # RUN_OUT does not carry that run.
-emit_unverified_run_step() {  # <detail> [crew-run-active]
+emit_finished_terminal() {  # <busy-verdict> [extra-detail]
   local verb
+  verb=$(crew_finished_terminal "$LOG" "$KIND" "$1")
+  case "$verb" in
+    done)   emit_ship_status_done "${2:-}" ;;
+    failed) emit failed status-log "$(status_line_note "$LOG_LINE")${2:+${SEP}$2}" ;;
+  esac
+  return 1
+}
+
+emit_unverified_run_step() {  # <detail> [crew-run-active]
   if [ "${2:-0}" != 1 ] \
     && ! { [ -n "$RUN_OUT" ] \
       && [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ] \
@@ -491,11 +500,7 @@ emit_unverified_run_step() {  # <detail> [crew-run-active]
       && { fm_nm_run_is_parked "$RUN_OUT" || ! nm_daemon_answered_down; }; }; then
     runs_list_once
     if [ "$(fm_nm_run_status_class "$(fm_nm_runs_status_for_worktree "$WT" "$CREW_BRANCH" "$RUNS_LIST")")" != live ]; then
-      verb=$(crew_finished_terminal "$LOG" "$KIND" "$(crew_busy_verdict "$BACKEND_TARGET")")
-      case "$verb" in
-        done)   emit_ship_status_done "$1" ;;
-        failed) emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}$1" ;;
-      esac
+      emit_finished_terminal "$(crew_busy_verdict "$BACKEND_TARGET")" "$1"
     fi
   fi
   emit unknown run-step "$1"
@@ -1179,6 +1184,7 @@ HAVE_RUN=0
 RUN_SOURCE=full
 NM_DAEMON_ANSWER=""
 RUN_DEAD_DAEMON=""
+RUN_DEAD_INSTRUMENT=0
 COARSE_STATUS=""
 SELECTED_RUN_ID=""
 # Scouts and secondmates never drive a no-mistakes validation of their own
@@ -1305,6 +1311,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
             HAVE_RUN=1
             if ! fm_nm_run_is_parked "$RUN_OUT" && nm_daemon_answered_down; then
               RUN_DEAD_DAEMON="no-mistakes daemon unreachable; last run record $(strip_quotes "$(nm_field status)") - unverified"
+              RUN_DEAD_INSTRUMENT=1
             fi
           else
             emit_unverified_run_step "selected run code identity unverified; run ids: $candidate_ids" "$selected_run_active"
@@ -1400,6 +1407,7 @@ if [ "$HAVE_RUN" = 1 ]; then
         if nm_daemon_probe_down; then
           RUN_STATE=unknown
           RUN_DETAIL="no-mistakes daemon unreachable; last ledger record failed - unverified"
+          RUN_DEAD_INSTRUMENT=1
         else
           RUN_STATE=failed; RUN_DETAIL="run failed"
         fi ;;
@@ -1625,6 +1633,14 @@ if [ "$HAVE_RUN" = 1 ]; then
     fi
     case "$NEWEST_STATUS" in
       '') ;;
+      completed)
+        if [ "$NEWEST_ROW_AGREES" != 1 ] && [ "$LOG_VERB" = done ]; then
+          emit_unverified_run_step \
+            "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
+        fi
+        [ "$NEWEST_ROW_AGREES" = 1 ] || emit unknown run-step \
+          "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
+        ;;
       *)
         [ "$NEWEST_ROW_AGREES" = 1 ] || emit unknown run-step \
           "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
@@ -1632,6 +1648,9 @@ if [ "$HAVE_RUN" = 1 ]; then
     esac
   fi
 
+  if [ "$RUN_STATE" = unknown ] && [ "$RUN_DEAD_INSTRUMENT" = 1 ]; then
+    emit_finished_terminal "$(crew_busy_verdict "$BACKEND_TARGET")" "$RUN_DETAIL"
+  fi
   emit_run "$RUN_STATE" "$RUN_DETAIL" "$TERMINAL_PR"
 fi
 
@@ -1697,15 +1716,19 @@ fi
 
 # Secondmates idle on their own watcher (idle pane = healthy), so the busy
 # state is not meaningful for them; read their state from the status log only.
-# Only an exact busy verdict reports working here, and only an exact idle
-# verdict permits the status-log fallback below. Missing, malformed, stale, or
-# unverified semantic state remains unknown.
+# Only an exact busy verdict reports working here. An idle verdict, or a quiet
+# verdict whose finished decision proves a terminal journal, permits the
+# status-log fallback below; Codex keeps its own gated path. Missing,
+# malformed, stale, or unverified semantic state otherwise remains unknown.
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;
     *)
+      if [ "$BUSY_VERDICT" != "unknown codex-unverified" ]; then
+        emit_finished_terminal "$BUSY_VERDICT" "harness state unavailable ($BUSY_VERDICT)"
+      fi
       # Opt-in (config/done-head-latch, docs/configuration.md): without it the
       # unknown pane verdict stops here, exactly as before.
       if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then

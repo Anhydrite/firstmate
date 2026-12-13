@@ -2753,20 +2753,19 @@ test_codex_unreadable_pane_still_reports_unreachable() {
   pass "an unreadable Codex pane still reports unreachable"
 }
 
-test_other_unclassified_harnesses_keep_unknown_done() {
+test_other_unclassified_harnesses_with_a_quiet_pane_read_done() {
   reset_fakes
   local d out harness
   for harness in kimi claude; do
     # kimi is unverified by its own gate; claude here has no busy record.
     d=$(codex_local_only_case "other-$harness" "other$harness" "$harness" "done: ready in branch fm/other$harness")
     out=$(run_crew_state "$d" "other$harness")
-    assert_contains "$out" "state: unknown" "$harness without an idle verdict keeps unknown"
-    assert_contains "$out" "source: pane" "$harness without an idle verdict keeps the pane source"
-    assert_not_contains "$out" "done claim refused" "$harness is not judged on a done claim here"
-    ! grep -q '^local_done_head=' "$d/state/other$harness.meta" \
-      || fail "$harness without an idle verdict must not latch a head"
+    assert_contains "$out" "state: done" "$harness with a quiet pane and terminal journal reads done"
+    assert_contains "$out" "source: status-log" "$harness quiet-pane done comes from the journal"
+    assert_not_contains "$out" "state: unknown" "$harness with a quiet pane is not unknown"
+    assert_not_contains "$out" "done claim refused" "$harness is not judged as a Codex done claim here"
   done
-  pass "other harnesses without an idle verdict keep their unknown reading"
+  pass "other harnesses with a quiet pane and terminal journal read done"
 }
 
 # Fleet snapshot hands crew-state a captured meta copy outside state/. The
@@ -2990,7 +2989,7 @@ Enter to confirm . Esc to cancel'
 
 # A converted adapter must NOT read working from rendered footer text: the
 # redesign removed that dependency, so a pane painting "esc to interrupt" with
-# no semantic record is unknown, never working and never silently idle.
+# no semantic record is never working; the terminal journal decides instead.
 test_no_run_footer_text_alone_is_not_working() {
   reset_fakes
   local d; d=$(new_case busy-footer-only)
@@ -3003,8 +3002,8 @@ test_no_run_footer_text_alone_is_not_working() {
   printf 'done: stale completion event\n' > "$d/state/feat-h2.status"
   local out; out=$(run_crew_state "$d" feat-h2)
   assert_not_contains "$out" "state: working" "a footer alone must not read working for a converted adapter"
-  assert_contains "$out" "state: unknown" "no semantic record -> unknown"
-  assert_not_contains "$out" "source: status-log" "unknown semantic state must not fall through to a stale log"
+  assert_contains "$out" "state: done" "a quiet pane with a terminal journal reads done"
+  assert_contains "$out" "source: status-log" "the terminal journal decides when no semantic record exists"
   pass "a converted adapter never reads working from rendered footer text"
 }
 
@@ -4121,10 +4120,8 @@ EOF
 # The record's second requested case: failed run, then a LATER SUCCESSFUL run.
 # The completed row's head is not an object in this copy, so the strict
 # attribution bar refuses to bind it. It still proves the failed answer is
-# history. Re-pointed from `done`: that verdict came from the crew's own
-# terminal line, which the reader no longer orders against the run, so the
-# answer it owes is unknown - the stale failure is still not published, and no
-# unprovable success is published in its place.
+# history, and the crew's own terminal `done:` line with a quiet session is the
+# finished verdict - the stale failure is not published.
 test_later_completed_run_leaves_the_failure_unprovable() {
   reset_fakes
   local d short; d=$(new_case stale-failed-later-completed)
@@ -4140,11 +4137,11 @@ test_later_completed_run_leaves_the_failure_unprovable() {
 EOF
 )"
   local out; out=$(run_crew_state "$d" feat-s2)
-  assert_contains "$out" "state: unknown" "an unbindable completed row leaves the current state unproven"
+  assert_contains "$out" "state: done" "the terminal journal finishes the lane when the completed row cannot be bound"
   assert_not_contains "$out" "state: failed" "the superseded failed run must not surface"
-  assert_not_contains "$out" "state: done" "an unbindable completed row is never published as a success"
-  assert_not_contains "$out" "source: status-log" "the crew's own word is never published as the verdict"
-  pass "a later unbindable completed run leaves the failure unprovable"
+  assert_contains "$out" "source: status-log" "the finished verdict comes from the crew journal"
+  assert_not_contains "$out" "state: unknown" "a quiet session with a terminal journal is not unknown"
+  pass "a later unbindable completed run leaves the stale failure unprovable"
 }
 
 # Same ledger, no status log to explain the crew. An unbindable later run is not
@@ -6954,6 +6951,87 @@ test_terminal_journal_with_unrecorded_or_closed_session_reads_finished() {
   pass 'a terminal journal with an unrecorded, closed, or cannot-tell session reads finished'
 }
 
+# The same finished decision belongs on the pane path when no validation run is
+# attributable at all: the journal is terminal and the quiet verdict is the
+# session measurement the pane path already holds.
+test_terminal_journal_with_quiet_session_reads_finished_on_the_pane_path() {
+  local d harness out
+  for harness in agy ''; do
+    reset_fakes
+    d=$(new_case "finpane-${harness:-none}")
+    make_repo_on_branch "$d/wt" "fm/feat-finpane-${harness:-none}"
+    make_fakebin "$d" >/dev/null
+    if [ -n "$harness" ]; then
+      fm_write_meta "$d/state/finpane.meta" "window=fm:fm-finpane" "worktree=$d/wt" "kind=ship" "harness=$harness"
+    else
+      fm_write_meta "$d/state/finpane.meta" "window=fm:fm-finpane" "worktree=$d/wt" "kind=ship"
+    fi
+    printf 'failed: build broke on the branch\n' > "$d/state/finpane.status"
+    FM_FAKE_AXI_HOME=""
+    FM_FAKE_AXI_STATUS=""
+    FM_FAKE_BUSY=0
+    out=$(run_crew_state "$d" finpane)
+    assert_contains "$out" 'state: failed' "the pane path finishes a quiet $harness session"
+    assert_contains "$out" 'source: status-log' "the pane-path finished verdict for $harness comes from the journal"
+    assert_not_contains "$out" 'state: unknown' "the pane path does not leave a quiet $harness session unknown"
+  done
+  pass 'a terminal journal with a quiet session reads finished on the pane path'
+}
+
+# A dead instrument cannot prove a live run, so the terminal journal and the
+# quiet session still decide the state on the selected and coarse routes.
+test_terminal_journal_with_quiet_session_reads_finished_on_a_dead_instrument() {
+  local d h2 short out
+  reset_fakes
+  d=$(new_case finished-dead-daemon)
+  make_repo_on_branch "$d/wt" fm/feat-findead
+  short=$(git -C "$d/wt" rev-parse --short=8 HEAD)
+  h2=$(mint_unfetched_fix_head "$d/wt")
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/findead.meta" "window=fm:fm-findead" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'failed: build broke on the branch\n' > "$d/state/findead.status"
+  FM_FAKE_RUN_HEAD="$h2"
+  FM_FAKE_AXI_HOME="count: 1 of 1 total
+runs[1]{id,branch,status,head,pr}:
+  \"01RUN\",fm/feat-findead,running,$h2,\"\""
+  FM_FAKE_AXI_STATUS="$(run_running fm/feat-findead)"
+  FM_FAKE_AXI_STATUS_RUN="$FM_FAKE_AXI_STATUS"
+  FM_FAKE_RUNS_LIST="$(cat <<EOF
+  running    fm/feat-findead $(git -C "$d/wt.pipe" rev-parse --short=7 HEAD)  2026-07-30 22:05
+  failed     fm/feat-findead ${short}  2026-07-29 20:00
+EOF
+)"
+  FM_FAKE_DAEMON_DOWN=1
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" findead
+  out=$(run_crew_state "$d" findead)
+  assert_contains "$out" 'state: failed' 'the selected dead-instrument route finishes a terminal journal'
+  assert_contains "$out" 'source: status-log' 'the selected dead-instrument finished verdict comes from the journal'
+  assert_not_contains "$out" 'state: unknown' 'a dead instrument does not leave the finished lane unknown'
+
+  reset_fakes
+  d=$(new_case finished-dead-coarse)
+  make_repo_on_branch "$d/wt" fm/feat-findeadcoarse
+  short=$(git -C "$d/wt" rev-parse --short=8 HEAD)
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/findeadcoarse.meta" "window=fm:fm-findeadcoarse" "worktree=$d/wt" "kind=ship" "harness=claude"
+  printf 'failed: build broke on the branch\n' > "$d/state/findeadcoarse.status"
+  FM_FAKE_AXI_STATUS="$(run_running fm/other-crew)"
+  FM_FAKE_RUNS_LIST="$(cat <<EOF
+  running    fm/other-crew aaaaaaa  2026-08-23 14:00
+  failed     fm/feat-findeadcoarse ${short}  2026-08-23 13:53
+EOF
+)"
+  FM_FAKE_DAEMON_DOWN=1
+  FM_FAKE_BUSY=0
+  arm_idle_record "$d/state" findeadcoarse
+  out=$(run_crew_state "$d" findeadcoarse)
+  assert_contains "$out" 'state: failed' 'the coarse dead-instrument route finishes a terminal journal'
+  assert_contains "$out" 'source: status-log' 'the coarse dead-instrument finished verdict comes from the journal'
+  assert_not_contains "$out" 'state: unknown' 'a dead coarse instrument does not leave the finished lane unknown'
+  pass 'a terminal journal with a quiet session reads finished on dead-instrument routes'
+}
+
 test_terminal_journal_with_a_producing_session_stays_working() {
   local d gen out
   make_finished_journal_case finlive
@@ -7341,7 +7419,7 @@ test_codex_unfinished_records_no_head
 test_codex_unproven_done_stays_unknown
 test_codex_resumed_after_done_stays_unknown
 test_codex_unreadable_pane_still_reports_unreachable
-test_other_unclassified_harnesses_keep_unknown_done
+test_other_unclassified_harnesses_with_a_quiet_pane_read_done
 test_merged_pr_reads_done_under_captured_meta
 test_no_mistakes_prevalidation_done_stays_done
 test_moved_remote_branch_without_named_head_is_blocked
@@ -7496,6 +7574,8 @@ test_unverifiable_run_selection_reports_unknown
 test_legacy_conflicting_run_records_report_unknown
 test_terminal_journal_with_quiet_session_reads_finished
 test_terminal_journal_with_unrecorded_or_closed_session_reads_finished
+test_terminal_journal_with_quiet_session_reads_finished_on_the_pane_path
+test_terminal_journal_with_quiet_session_reads_finished_on_a_dead_instrument
 test_terminal_journal_with_a_producing_session_stays_working
 test_terminal_journal_with_quiet_session_keeps_a_parked_run_visible
 test_terminal_journal_with_quiet_session_keeps_a_live_replacement_visible
