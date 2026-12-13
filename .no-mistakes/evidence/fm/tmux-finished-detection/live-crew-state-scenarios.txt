@@ -1,0 +1,25 @@
+=== Live fm-crew-state scenarios (real tmux pane, real no-mistakes unless noted) ===
+
+--- scenario 1: terminal done journal + quiet idle pane (real no-mistakes: repo uninitialized, no run) ---
+state: done · source: status-log · implementation complete · harness state unavailable (unknown missing)
+
+--- scenario 2: terminal failed journal + quiet idle pane ---
+state: failed · source: status-log · build broke on the branch · harness state unavailable (unknown missing)
+
+--- scenario 3: terminal done journal but session is producing a live turn (busy record) ---
+state: working · source: pane · harness busy (claude-hook)
+
+--- scenario 4: selected run code identity unverified (synthetic no-mistakes record) + terminal done + quiet session ---
+state: done · source: status-log · implementation complete · selected run code identity unverified; run ids: 01RUN
+
+--- scenario 5: terminal done journal but validation run is still running on this branch ---
+state: working · source: run-step · validating (running) · run: 01RUN
+
+--- scenario 6: Codex local-only clean terminal done + quiet pane ---
+state: done · source: status-log · ready in branch fm/live-codexclean · harness state unavailable (unknown codex-unverified)
+local_done_head=bf2c0970035d210007017713b5e492b11347c28e
+
+--- scenario 7: Codex local-only terminal done but worktree is dirty (work resumed after done) ---
+state: unknown · source: pane · harness state unavailable (unknown codex-unverified) · work resumed after done
+NO local_done_head
+

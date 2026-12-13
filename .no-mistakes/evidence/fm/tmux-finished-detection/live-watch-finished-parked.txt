@@ -1,0 +1,27 @@
+=== Live fm-watch.sh: finished-and-parked lane, real tmux pane and real fm-crew-state ===
+window: fm:fm-watchdone   key: v3.381174828ead9266bc6e491f2f8e547efdf5c898efaf529d1d26fffcf5ec2901
+status: done: implementation complete
+pane capture (first sight):
+bash-5.2# printf 'finished, sitting at the prompt\n'
+finished, sitting at the prompt
+bash-5.2#
+
+--- first sight: expected one stale notification, then watcher exits ---
+watcher exit rc=0
+stale: fm:fm-watchdone
+queued wake:
+1797201108	1	stale	fm:fm-watchdone	stale: fm:fm-watchdone
+bound marker: finished-parked:done:r1:3330007374726f6e673a323330373a32363439353831303a323032362d31322d31332032323a33313a34362e303834323939323039202b3030303000726567756c61722066696c653a38316134002d007265616461626c65007265616461626c65::
+
+--- idle pane redraws (new content, same finished record): expected absorbed, no second alarm ---
+bash-5.2# printf 'finished, sitting at the prompt\n'
+finished, sitting at the prompt
+bash-5.2# printf 'finished, still parked; pane redrawn\n'
+finished, still parked; pane redrawn
+bash-5.2#
+watcher survived a full poll cycle rc=0 (0 means still running, i.e. no alarm exit)
+--- watcher stdout/stderr (second run) ---
+--- triage log ---
+[2026-12-13T22:31:55+0000] absorbed stale (finished and parked: crew state done from status-log, busy-state unknown missing, no open decision or blocker, no visible background work, first sight of this record already surfaced): fm:fm-watchdone
+--- queued wake after redraw (expected none for this window) ---
+no queued wake for the finished lane

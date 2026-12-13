@@ -1,0 +1,4 @@
+=== Live durability: the same finished lane reads done on every repeated read ===
+read 1 (t+0s): state: done · source: status-log · finished and parked · harness state unavailable (unknown missing)
+read 2 (t+2s): state: done · source: status-log · finished and parked · harness state unavailable (unknown missing)
+read 3 (t+4s): state: done · source: status-log · finished and parked · harness state unavailable (unknown missing)
