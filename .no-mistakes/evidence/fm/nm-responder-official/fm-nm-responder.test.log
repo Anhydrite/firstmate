@@ -1,0 +1,15 @@
+1..13
+ok - responder help works without a home and prints the whole header
+ok - scalar gate: review is answered with approve
+ok - block gate: document is answered with fix and every shown id
+ok - steps-row gate: the parked row names the step
+ok - stale unbraced findings are ignored in favor of the braced gate table
+ok - ask-user gates are left parked for a human
+ok - non-review/document gates are left to their owners
+ok - findings count is numeric past the first two rows
+ok - unquoted free-text after the action column is accepted
+ok - free-text before the action column fails closed
+ok - zero findings approve, while an unknown table fails closed
+ok - state/config overrides and the last worktree value are honored
+ok - once refuses to start a second cycle while the responder is armed
+FM_TEST_COMPLETE

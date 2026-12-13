@@ -1,0 +1,21 @@
+# scenario: daemon start is idempotent and status reports the armed pid
+ok - start armed pid 585527 once; a second start kept the same pid
+# scenario: armed daemon approves a parked review gate with a non-blocking finding
+ok - review gate answered with: axi respond --run SCEN1 --step review --action approve
+axi respond --run SCEN1 --step review --action approve
+# scenario: armed daemon fixes a parked document gate holding an error finding
+ok - document gate answered with every shown id: axi respond --run SCEN2 --step document --action fix --findings r1,r2
+axi respond --run SCEN2 --step document --action fix --findings r1,r2
+# scenario: armed daemon leaves an ask-user review gate unanswered
+ok - ask-user gate produced no respond call
+# scenario: armed daemon leaves a parked test gate unanswered
+ok - test gate produced no respond call
+# scenario: armed daemon answers a gate whose unquoted description contains commas
+ok - comma-bearing description still produced a fix: axi respond --run SCEN5 --step review --action fix --findings r1
+axi respond --run SCEN5 --step review --action fix --findings r1
+# scenario: diagnostic once refuses to run a second cycle while armed
+ok - once exited 1 with 'already armed' and left the daemon running
+# scenario: daemon exits when its home is removed
+ok - daemon 585527 exited after its home was removed
+
+RESULT: all live daemon scenarios passed

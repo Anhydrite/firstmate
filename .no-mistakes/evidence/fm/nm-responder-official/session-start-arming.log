@@ -1,0 +1,7 @@
+LAB=/tmp/fm-lab.M6oU1u
+SESSION_START_EXIT=0
+--- responder status after a normal session start ---
+nm-responder: armed (pid 703180, every 90s)
+--- armed process ---
+    PID 
+ 703180 bash {run-worktree}/bin/fm-nm-responder.sh run /tmp/fm-lab.M6oU1u/
