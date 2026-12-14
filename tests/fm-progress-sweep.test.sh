@@ -293,6 +293,27 @@ test_sweep_unanswered_or_stopped_work_is_an_orphan() {
   pass "sweep: unanswered keyed questions and stopped workers are orphans"
 }
 
+# A worker parked on a gate whose findings are owed a human decision must
+# surface even though it also declared a `paused:` wait for its own drive call:
+# the gate outranks the wait the worker declared itself, and the reason names
+# the gate's own key so the escalation can bind to it. A declared wait with no
+# such gate behind it stays a typed reason.
+test_sweep_parked_authority_gate_outranks_a_declared_wait() {
+  local home out
+  home=$(make_home pred-ask-user)
+  add_inflight "$home" gated %50 "working [at=$OLD]: validating"
+  printf '%s\n' "paused [wait=job] [at=$OLD]: no-mistakes drive call, until 12:10Z" >> "$home/state/gated.status"
+  add_inflight "$home" waiting %51 "paused [at=$OLD]: upstream CI queued for runners"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%50 %51" \
+    "FM_FAKE_CREW_STATE_gated=state: parked · source: run-step · parked at review: 5 finding(s) · ask-user: authority decision · run: run-42 · ask-user findings checksum: abc123" \
+    "FM_FAKE_CREW_STATE_waiting=state: working · source: pane · busy") || fail "sweep failed: $out"
+  assert_equals "orphan stopped-awaiting-authority:nm-run-42-review" "$(row_of "$out" gated)" \
+    "a parked ask-user gate must surface by its gate key even behind a later paused line"
+  assert_equals "progressing paused" "$(row_of "$out" waiting)" \
+    "a declared wait with no parked human-owed gate stays a typed reason"
+  pass "sweep: a parked ask-user gate outranks a declared wait and names its key"
+}
+
 test_sweep_queued_and_out_of_scope_rows() {
   local home out
   home=$(make_home pred-queued)
@@ -561,6 +582,7 @@ fm_test_run \
   test_sweep_worker_exited_to_shell_is_an_orphan \
   test_sweep_unanswered_or_stopped_work_is_an_orphan \
   test_sweep_unreadable_endpoint_is_not_a_dead_worker \
+  test_sweep_parked_authority_gate_outranks_a_declared_wait \
   test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \

@@ -33,7 +33,10 @@
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   plain hold for a dated hold with no kind)
-#   paused          the status log's current declared paused: wait
+#   paused          the status log's current declared paused: wait - unless
+#                   bin/fm-crew-state.sh reports a parked ask-user gate, which
+#                   outranks a wait the worker declared itself (stopped-
+#                   awaiting-authority below)
 #   captain-held    the status log's verified captain-held transfer
 #   grace           under FM_PROGRESS_GRACE_SECS (default 600) since the newest
 #                   of the status log, the task record, or a steering-inbox
@@ -61,6 +64,12 @@
 #                   failed declaration that nobody answered within the grace
 #                   window (an open keyed question or blocker counts even after
 #                   a later unrelated event)
+#   stopped-awaiting-authority
+#                   bin/fm-crew-state.sh reports a gate parked on ask-user
+#                   findings, whose answer a human owes; the reason carries the
+#                   gate's own `nm-<run>-<step>` key. This outranks a declared
+#                   paused: wait, because a worker that declared its wait as a
+#                   pause instead of needs-decision must not look like progress
 #   stopped-<verb>  bin/fm-crew-state.sh reports the worker parked, blocked,
 #                   or failed
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
@@ -146,14 +155,22 @@ newest_anchor_age() {  # <id>
   printf '%s\n' "$best"
 }
 
+# One current-state read from bin/fm-crew-state.sh; empty when it fails.
+crew_state_line() {  # <id>
+  FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 "${FM_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}" "$1" 2>/dev/null || true
+}
+
 # The current-state verb from bin/fm-crew-state.sh, or unknown. Only the
 # leading `state: <verb> · source: <source>` tokens are read; the detail prose
 # never is. working and paused count only from a live source (run-step or
 # pane): a status-log working or paused is the last event, not the current
-# state.
+# state. The line the verdict came from is left in CREW_STATE_LAST_LINE so a
+# caller can read its gate component without a second read.
+CREW_STATE_LAST_LINE=''
 crew_state_verb() {  # <id>
   local line verb src
-  line=$(FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 "${FM_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}" "$1" 2>/dev/null) || true
+  CREW_STATE_LAST_LINE=$(crew_state_line "$1")
+  line=$CREW_STATE_LAST_LINE
   case "$line" in state:\ *) ;; *) printf 'unknown\n'; return ;; esac
   verb=${line#state: }; verb=${verb%% *}
   src=${line#* · source: }; src=${src%% *}
@@ -162,6 +179,27 @@ crew_state_verb() {  # <id>
     working:*|paused:*) printf 'unknown\n' ;;
     parked:*|done:*|blocked:*|failed:*|unknown:*) printf '%s\n' "$verb" ;;
     *) printf 'unknown\n' ;;
+  esac
+}
+
+# The gate key of a park a human owes the answer to, or nothing. The test is
+# the one bin/fm-classify-lib.sh owns (crew_gate_awaits_human_decision reads the
+# findings table's `action` column); only the gate name is read here, so the
+# reason names the same `nm-<run>-<step>` key the worker brief mandates for the
+# escalation.
+parked_authority_gate_key() {  # <id> <state-line> -> key on stdout
+  local id=$1 line=$2 run step='' rest part
+  [ -n "$line" ] || return 1
+  run=$(crew_gate_awaits_human_decision "$id" "$line") || return 1
+  rest="$line · "
+  while [ -n "$rest" ]; do
+    part=${rest%% · *}
+    rest=${rest#* · }
+    case "$part" in "parked at "?*) step=${part#parked at }; step=${step%%:*} ;; esac
+  done
+  case "$step" in
+    ''|*[[:space:]]*) printf 'nm-%s\n' "$run" ;;
+    *) printf 'nm-%s-%s\n' "$run" "$step" ;;
   esac
 }
 
@@ -241,7 +279,17 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   fi
   wait_line=$(status_declared_wait_line "$STATE/$id.status")
   if status_is_captain_held "$wait_line"; then emit progressing "$id" captain-held; continue; fi
-  if status_is_paused "$wait_line"; then emit progressing "$id" paused; continue; fi
+  if status_is_paused "$wait_line"; then
+    # A gate owed a human outranks a wait the worker declared itself: a worker
+    # that wrote `paused:` while its pipeline sat on ask-user findings was
+    # counted as progressing and never surfaced. The gate is the reason.
+    if gate_key=$(parked_authority_gate_key "$id" "$(crew_state_line "$id")"); then
+      emit orphan "$id" "stopped-awaiting-authority:$gate_key"
+      continue
+    fi
+    emit progressing "$id" paused
+    continue
+  fi
   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
   if [ ! -f "$meta" ]; then emit orphan "$id" no-task-record; continue; fi
   verb=$(crew_state_verb "$id")
@@ -282,7 +330,15 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     continue
   fi
   case "$verb" in
-    parked|blocked|failed) emit orphan "$id" "stopped-$verb"; continue ;;
+    parked)
+      if gate_key=$(parked_authority_gate_key "$id" "$CREW_STATE_LAST_LINE"); then
+        emit orphan "$id" "stopped-awaiting-authority:$gate_key"
+      else
+        emit orphan "$id" stopped-parked
+      fi
+      continue
+      ;;
+    blocked|failed) emit orphan "$id" "stopped-$verb"; continue ;;
   esac
   case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
     dead|missing) emit orphan "$id" worker-dead; continue ;;
