@@ -704,6 +704,49 @@ SH
   pass "fm-vibe-rewake: a watcher failure wake is delivered before the rewaker stands down"
 }
 
+# A restart whose staging-file creation fails counts the failure and records the
+# durable watch-failure wake instead of exiting silently after a clean close.
+test_watcher_restart_start_failure_records_durable_wake() {
+  local home="$TMP_ROOT/watcher-restart-fail" real_mktemp rc
+  classify_home "$home"
+  mkdir -p "$home/bin" "$home/fakebin"
+  for entry in "$ROOT/bin"/*; do
+    ln -s "$entry" "$home/bin/"
+  done
+  rm -f "$home/bin/fm-watch-arm.sh"
+  cat >"$home/bin/fm-watch-arm.sh" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in --stop) exit 0 ;; esac
+: > "$home/arm-started"
+echo "watcher: started pid=\$\$ (beacon fresh)"
+exit 0
+SH
+  chmod +x "$home/bin/fm-watch-arm.sh"
+  real_mktemp=$(command -v mktemp)
+  cat >"$home/fakebin/mktemp" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *".vibe-rewake-watch."*)
+    [ -e "$home/arm-started" ] && exit 1
+    ;;
+esac
+exec "$real_mktemp" "\$@"
+SH
+  chmod +x "$home/fakebin/mktemp"
+  PATH="$home/fakebin:$home/bin:$PATH" \
+    FM_HOME="$home" FM_VIBE_REWAKE_POLL=1 FM_VIBE_REWAKE_WATCH_MAX_FAILS=1 \
+    FM_VIBE_REWAKE_WATCH_BACKOFF=0 \
+    "$home/bin/fm-vibe-rewake.sh" run session-f %7 "$LOCK_PID" >/dev/null 2>&1
+  rc=$?
+  assert_equals "0" "$rc" "the rewaker must exit cleanly after recording the restart start failure"
+  assert_contains "$(cat "$home/state/.wake-queue")" "vibe-rewake-watch" \
+    "a restart start failure must record the durable watcher failure wake"
+  assert_contains "$(cat "$home/state/.vibe-rewake.log")" "watcher cycle could not start" \
+    "a restart start failure must be counted in the watcher log"
+  kill "$LOCK_PID" 2>/dev/null || true
+  pass "fm-vibe-rewake: a restart start failure records the durable watcher failure wake"
+}
+
 # --- automatic session-start repair -------------------------------------------
 
 test_ensure_repairs_a_missing_or_stale_hook() {
@@ -830,6 +873,7 @@ fm_test_run \
   test_session_close_stops_the_classification_cycle \
   test_post_start_watcher_failure_hits_bounded_retry \
   test_watcher_failure_wake_is_delivered \
+  test_watcher_restart_start_failure_records_durable_wake \
   test_ensure_repairs_a_missing_or_stale_hook \
   test_ensure_creates_only_inside_an_existing_vibe_home \
   test_bootstrap_reports_and_repairs_the_vibe_hook

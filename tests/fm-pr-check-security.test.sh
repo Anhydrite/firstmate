@@ -949,7 +949,24 @@ test_scan_repairs_missing_or_unknown_mergeable_record() {
     || fail "the missing-verdict repair scan failed: $(cat "$dir/stderr")"
   grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
     || fail "the scan skipped a valid poll that lacked a mergeable record"
-  pass "the scan repairs a recorded GitHub head with a missing or UNKNOWN mergeable verdict"
+
+  sed -i.bak 's/^pr_mergeable=MERGEABLE$/pr_mergeable=CONFLICTING/' "$state/task-a.meta" \
+    && rm -f "$state/task-a.meta.bak"
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the conflicting-verdict repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
+    || fail "the scan treated a conflicting merge state as complete and never repaired it"
+
+  git -C "$dir/wt" commit -q --allow-empty -m 'worker branch advances'
+  worker_head=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" commit -q --allow-empty -m 'forge head advances'
+  new_head=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" reset -q --hard "$worker_head"
+  FM_TEST_GH_HEAD=$new_head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the stale-head repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF "pr_head=$new_head" "$state/task-a.meta" \
+    || fail "the scan treated a recorded head behind the worker branch as complete"
+  pass "the scan repairs a missing, UNKNOWN, conflicting, or stale recorded GitHub head"
 }
 
 # A normal no-mistakes registration with a forge-reported head fetches a head

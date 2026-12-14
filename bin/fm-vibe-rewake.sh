@@ -396,6 +396,21 @@ stop_watch_cycle() {  # <own|leave>
   return 0
 }
 
+start_watch_cycle_accounted() {
+  if start_watch_cycle; then
+    return 0
+  fi
+  WATCH_FAILS=$((WATCH_FAILS + 1))
+  log "run: watcher cycle could not start (failure $WATCH_FAILS/$WATCH_MAX_FAILS) pid=$$"
+  if [ "$WATCH_FAILS" -ge "$WATCH_MAX_FAILS" ]; then
+    record_watch_failure "watcher output could not be staged"
+    return 1
+  fi
+  sleep "$((WATCH_BACKOFF * WATCH_FAILS))"
+  session_still_ours || return 1
+  return 0
+}
+
 # Keep exactly one watcher cycle alive and record what it did. A cycle that
 # surfaced an actionable wake enqueued its own durable row before it printed the
 # reason, so the caller's queue check delivers it; a cycle that closed cleanly is
@@ -403,18 +418,8 @@ stop_watch_cycle() {  # <own|leave>
 watch_cycle_maintain() {
   local out='' last='' pid rc=0
   if [ -z "$WATCH_PID" ]; then
-    if start_watch_cycle; then
-      return 0
-    fi
-    WATCH_FAILS=$((WATCH_FAILS + 1))
-    log "run: watcher cycle could not start (failure $WATCH_FAILS/$WATCH_MAX_FAILS) pid=$$"
-    if [ "$WATCH_FAILS" -ge "$WATCH_MAX_FAILS" ]; then
-      record_watch_failure "watcher output could not be staged"
-      return 1
-    fi
-    sleep "$((WATCH_BACKOFF * WATCH_FAILS))"
-    session_still_ours || return 1
-    return 0
+    start_watch_cycle_accounted
+    return $?
   fi
   watch_pid_alive "$WATCH_PID" && return 0
   pid=$WATCH_PID
@@ -435,7 +440,7 @@ watch_cycle_maintain() {
     && ! printf '%s\n' "$out" | grep -Eq '^watcher: FAILED'; then
     WATCH_FAILS=0
     log "run: watcher cycle closed with nothing to surface, restarting pid=$$"
-    start_watch_cycle
+    start_watch_cycle_accounted
     return $?
   fi
   WATCH_FAILS=$((WATCH_FAILS + 1))
@@ -446,7 +451,7 @@ watch_cycle_maintain() {
   fi
   sleep "$((WATCH_BACKOFF * WATCH_FAILS))"
   session_still_ours || return 1
-  start_watch_cycle
+  start_watch_cycle_accounted
 }
 
 # --- lifecycle ----------------------------------------------------------------

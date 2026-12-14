@@ -147,16 +147,22 @@ pr_check_pr_retired() {  # <id> <recorded-url>
 }
 
 pr_check_pr_head_record_complete() {  # <meta> <url>
-  local meta=$1 url=$2 head mergeable
+  local meta=$1 url=$2 head mergeable mode wt worker
   fm_pr_url_parse "$url" || return 1
   [ "$FM_PR_PROVIDER" = github ] || return 0
   head=$(grep '^pr_head=' "$meta" | tail -1 | cut -d= -f2- || true)
   mergeable=$(grep '^pr_mergeable=' "$meta" | tail -1 | cut -d= -f2- || true)
   fm_pr_head_valid "$head" || return 1
-  case "$mergeable" in
-    MERGEABLE | CONFLICTING) return 0 ;;
+  [ "$mergeable" = MERGEABLE ] || return 1
+  mode=$(grep '^mode=' "$meta" | tail -1 | cut -d= -f2- || true)
+  case "$mode" in
+    no-mistakes|'') ;;
+    *) return 0 ;;
   esac
-  return 1
+  wt=$(grep '^worktree=' "$meta" | tail -1 | cut -d= -f2- || true)
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  worker=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || return 1
+  git -C "$wt" merge-base --is-ancestor "$worker" "$head" 2>/dev/null
 }
 
 pr_check_scan() {
