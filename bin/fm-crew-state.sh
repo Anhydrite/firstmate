@@ -365,7 +365,8 @@ fi
 # a read after it sees the fetched head.
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
-  if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+  if reason=$(FM_DOD_REFRESH_DEADLINE=$(( $(date +%s) + 2 )) \
+    fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
   emit blocked status-log "$reason"
@@ -1804,7 +1805,8 @@ if [ "$KIND" != secondmate ]; then
           if crew_codex_resumed_after_done; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
-          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+          if DONE_REFUSAL=$(FM_DOD_REFRESH_DEADLINE=$(( $(date +%s) + 2 )) \
+            fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
             emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
           fi
           emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"

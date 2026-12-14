@@ -403,8 +403,18 @@ stop_watch_cycle() {  # <own|leave>
 watch_cycle_maintain() {
   local out='' last='' pid rc=0
   if [ -z "$WATCH_PID" ]; then
-    start_watch_cycle
-    return $?
+    if start_watch_cycle; then
+      return 0
+    fi
+    WATCH_FAILS=$((WATCH_FAILS + 1))
+    log "run: watcher cycle could not start (failure $WATCH_FAILS/$WATCH_MAX_FAILS) pid=$$"
+    if [ "$WATCH_FAILS" -ge "$WATCH_MAX_FAILS" ]; then
+      record_watch_failure "watcher output could not be staged"
+      return 1
+    fi
+    sleep "$((WATCH_BACKOFF * WATCH_FAILS))"
+    session_still_ours || return 1
+    return 0
   fi
   watch_pid_alive "$WATCH_PID" && return 0
   pid=$WATCH_PID
@@ -493,7 +503,18 @@ cmd_run() {
       [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] && stop_watch_cycle own
       exit 0
     fi
-    watch_cycle_maintain || exit 0
+    if ! watch_cycle_maintain; then
+      if session_still_ours && shape=$(delivery_due "$RUN_PANE"); then
+        if deliver "$RUN_PANE" "$WAKE_TEXT" "$shape"; then
+          log "run: delivered wake shape $shape pid=$$"
+          [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] && stop_watch_cycle own
+          exit 0
+        fi
+        record_delivery_failure "$DELIVER_LAST_RC" "$DELIVER_ATTEMPTS"
+        [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] && stop_watch_cycle own
+      fi
+      exit 0
+    fi
     # A pane that is gone can never receive the doorbell again, so this rewaker
     # stands its cycle down rather than classifying for a session it cannot
     # reach. Bounded cadence: a tmux call on every poll is pure overhead.

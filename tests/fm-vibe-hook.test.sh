@@ -634,6 +634,76 @@ SH
   pass "fm-vibe-rewake: a watcher that starts then fails still reaches bounded retry and durable wake"
 }
 
+# A failed watcher cycle queues a durable watch-failure wake and the rewaker
+# delivers it to the idle session before standing down, instead of exiting with
+# the wake sitting unread in the queue.
+test_watcher_failure_wake_is_delivered() {
+  local home="$TMP_ROOT/watcher-fail-deliver" state pid i rc
+  mkdir -p "$home/state" "$home/bin" "$home/fakebin"
+  sleep 120 &
+  LOCK_PID=$!
+  printf '%s\n' "$LOCK_PID" >"$home/state/.lock"
+  : >"$home/state/probe.meta"
+  write_channel "$home" session-wf "%3" "$LOCK_PID"
+  for entry in "$ROOT/bin"/*; do
+    ln -s "$entry" "$home/bin/"
+  done
+  rm -f "$home/bin/fm-watch-arm.sh"
+  cat >"$home/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in --stop) exit 0 ;; esac
+echo "watcher: started pid=$$ (beacon fresh)"
+echo "watcher: FAILED - synthetic post-start watcher crash"
+exit 1
+SH
+  chmod +x "$home/bin/fm-watch-arm.sh"
+  state="$home/fake-tmux"
+  mkdir -p "$state"
+  cat >"$home/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+state=${FAKE_TMUX_STATE:?}
+case "${1:-}" in
+  list-panes) printf '%s\n' %3 ;;
+  send-keys)
+    printf '%s\n' "${*: -1}" >> "$state/typed"
+    [ "${*: -1}" = Enter ] && : > "$state/busy"
+    ;;
+  capture-pane)
+    if [ -e "$state/busy" ]; then
+      printf '%s\n' '⠦  Running command… (1s Esc/Ctrl+C to interrupt)'
+    else
+      printf '> \n'
+    fi
+    ;;
+  display-message)
+    case "$*" in *pane_tty*) printf '/dev/pts/9\n' ;; *) printf 'bash\n' ;; esac
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$home/fakebin/tmux"
+  FAKE_TMUX_STATE="$state" PATH="$home/fakebin:$home/bin:$PATH" \
+    FM_HOME="$home" FM_VIBE_REWAKE_POLL=1 FM_VIBE_REWAKE_WATCH_MAX_FAILS=1 \
+    FM_VIBE_REWAKE_WATCH_BACKOFF=0 FM_VIBE_REWAKE_SEND_TIMEOUT=5 \
+    "$home/bin/fm-vibe-rewake.sh" run session-wf %3 "$LOCK_PID" >/dev/null 2>&1 &
+  pid=$!
+  i=0
+  while [ "$i" -lt 100 ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  rc=0
+  wait "$pid" || rc=$?
+  assert_equals "0" "$rc" "the failed rewaker must exit cleanly after delivering its failure wake"
+  assert_present "$state/typed" "the watch-failure wake must be typed into the idle session"
+  assert_contains "$(cat "$state/typed")" "a supervision wake is queued" \
+    "the delivered line must be the doorbell for the queued failure wake"
+  assert_contains "$(cat "$home/state/.wake-queue")" "vibe-rewake-watch" \
+    "the durable watcher failure wake must be queued"
+  kill "$LOCK_PID" 2>/dev/null || true
+  pass "fm-vibe-rewake: a watcher failure wake is delivered before the rewaker stands down"
+}
+
 # --- automatic session-start repair -------------------------------------------
 
 test_ensure_repairs_a_missing_or_stale_hook() {
@@ -759,6 +829,7 @@ fm_test_run \
   test_rewaker_classifies_a_status_change_into_a_delivered_wake \
   test_session_close_stops_the_classification_cycle \
   test_post_start_watcher_failure_hits_bounded_retry \
+  test_watcher_failure_wake_is_delivered \
   test_ensure_repairs_a_missing_or_stale_hook \
   test_ensure_creates_only_inside_an_existing_vibe_home \
   test_bootstrap_reports_and_repairs_the_vibe_hook

@@ -653,7 +653,7 @@ task_holds_live_work() { # <id> <meta> <timeout> <last-status-line>; 0 when the 
 }
 
 reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeout>
-  local id=$1 meta=$2 self=${3:-} timeout=$4 status turn last age state_line state pr incarnation fingerprint outcome_key payload kind state_rc=0 started left
+  local id=$1 meta=$2 self=${3:-} timeout=$4 status turn last age state_line state pr incarnation fingerprint outcome_key payload kind state_rc=0 started left gate_deadline
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
   kind=$(meta_field "$meta" kind)
   [ "$kind" = secondmate ] && return 0
@@ -695,9 +695,14 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeou
   # that finished while the pull request head was behind the branch, with decided
   # fixes missing from it, is not that claim; the next scan re-reads it once the
   # copy and the pull request agree.
-  if [ "$state" = "done" ] && [ -n "$pr" ] \
-    && ! fm_dod_pr_carries_worker_head "$(meta_field "$meta" worktree)" "$meta" "$pr" >/dev/null; then
-    return 0
+  if [ "$state" = "done" ] && [ -n "$pr" ]; then
+    left=$((timeout - ($(date +%s) - started)))
+    [ "$left" -ge 1 ] || return 0
+    gate_deadline=$(( $(date +%s) + left ))
+    if ! FM_DOD_REFRESH_DEADLINE="$gate_deadline" \
+      fm_dod_pr_carries_worker_head "$(meta_field "$meta" worktree)" "$meta" "$pr" >/dev/null; then
+      return 0
+    fi
   fi
   incarnation=$(meta_incarnation "$meta")
   # The receipt identity binds structured fields only: a persistent child that

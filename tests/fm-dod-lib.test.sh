@@ -496,6 +496,36 @@ test_recorded_head_behind_the_branch_is_refused() {
   pass "a pull request head behind the worker branch is refused"
 }
 
+# A merged marker does not exempt a no-mistakes recorded head from carrying the
+# worker branch head: both the done gate and the recorded-head helper refuse a
+# behind PR even after its merge was notified.
+test_merge_marker_does_not_bypass_no_mistakes_head_gate() {
+  local repo wt meta state pr_head reason rc
+  repo="$TMP_ROOT/merged-gate-repo"
+  wt="$TMP_ROOT/merged-gate-wt"
+  state="$TMP_ROOT/merged-gate-state"
+  mkdir -p "$state"
+  fm_git_worktree "$repo" "$wt" fm/merged-gate
+  git -C "$wt" commit -q --allow-empty -m 'what the pull request carries'
+  pr_head=$(git -C "$wt" rev-parse HEAD)
+  git -C "$wt" commit -q --allow-empty -m 'a decided fix the merged pull request lacks'
+  meta="$state/merged-gate.meta"
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/15\npr_head=%s\npr_mergeable=MERGEABLE\n' \
+    "$wt" "$repo" "$pr_head" > "$meta"
+  write_merge_marker "$state" merged-gate github github.com o/r 15
+  reason=$(accept_done ship no-mistakes "$wt" "$repo" \
+    "done: PR https://github.com/o/r/pull/15 checks green" "$state" merged-gate "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a merged pull request behind the worker branch was accepted as done (exit $rc)"
+  case "$reason" in
+    *"is behind this copy's branch head"*) ;;
+    *) fail "merged behind refusal did not name the behind head: $reason" ;;
+  esac
+  fm_dod_pr_carries_worker_head "$wt" "$meta" "https://github.com/o/r/pull/15" >/dev/null \
+    && fail "the recorded-head helper accepted a merged PR head behind the branch"
+  pass "a merge marker does not bypass the no-mistakes recorded-head gate"
+}
+
 # Conflict-free is part of the same claim: a recorded conflict on that head
 # refuses, as does a recorded merge state that proves nothing.
 test_recorded_conflicting_pr_is_refused() {
@@ -867,6 +897,7 @@ test_merge_marker_binds_to_the_named_pr
 test_forge_recorded_head_ahead_of_the_copy_is_accepted
 test_recorded_head_behind_the_branch_is_refused
 test_recorded_conflicting_pr_is_refused
+test_merge_marker_does_not_bypass_no_mistakes_head_gate
 test_done_pr_identity_is_enforced_even_when_head_is_pushed
 test_unfetched_forge_head_is_fetched_before_refusing
 test_failed_forge_head_fetch_refuses_with_reason

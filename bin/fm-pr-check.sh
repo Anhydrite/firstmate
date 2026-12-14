@@ -396,8 +396,7 @@ fi
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
 if [ -n "$PR_HEAD" ] && [ -n "$WT" ] && [ -d "$WT" ] && fm_dod_forge_head_is_named_head "$MODE"; then
-  if ! fm_dod_ensure_pr_head_in_copy "$WT" "$META" "$PR_HEAD" \
-    && [ -n "$(git -C "$WT" remote 2>/dev/null)" ]; then
+  if ! fm_dod_ensure_pr_head_in_copy "$WT" "$META" "$PR_HEAD"; then
     printf 'error: the pull request head %s is not in this copy%s, so registration cannot prove it carries the branch head\n' \
       "$PR_HEAD" "${FM_DOD_REFRESH_FAILED:+ after the bounded refresh failed for remote: $FM_DOD_REFRESH_FAILED}" >&2
     exit 1

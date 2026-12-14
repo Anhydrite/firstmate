@@ -982,17 +982,17 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url> [<worktree>]
   local state=$1 id=$2 meta=$3 mode=$4 url=$5 wt=${6:-} provider=''
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
   [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] || return 1
-  if fm_pr_url_parse "$url"; then
-    provider=$FM_PR_PROVIDER
-    if [ "$provider" = gerrit ] \
-      || fm_pr_poll_merge_already_notified "$state" "$id" \
-        "$provider" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
-      return 0
-    fi
+  fm_pr_url_parse "$url" || return 1
+  provider=$FM_PR_PROVIDER
+  if [ "$provider" = gerrit ]; then
+    return 0
   fi
-  fm_dod_forge_head_is_named_head "$mode" || return 1
-  [ "$provider" = github ] || return 1
-  fm_dod_pr_carries_worker_head "$wt" "$meta" "$url" >/dev/null
+  if [ "$provider" = github ] && fm_dod_forge_head_is_named_head "$mode"; then
+    fm_dod_pr_carries_worker_head "$wt" "$meta" "$url" >/dev/null
+    return $?
+  fi
+  fm_pr_poll_merge_already_notified "$state" "$id" \
+    "$provider" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
 }
 
 # 0 when the worker copy holds <head>'s commit object, trying one bounded
@@ -1002,6 +1002,7 @@ fm_dod_ensure_pr_head_in_copy() {  # <worktree> <meta> <head>
   [ -n "$wt" ] && [ -d "$wt" ] || return 1
   fm_pr_head_valid "$head" || return 1
   git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null && return 0
+  [ -n "$deadline" ] || deadline=$(( $(date +%s) + 5 ))
   if [ -n "$meta" ] && [ -f "$meta" ]; then
     project=$(fm_dod_meta_value "$meta" project) || project=
   fi
@@ -1298,10 +1299,6 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
           [ -z "$(fm_dod_meta_value "$meta" pr_mergeable)" ] || strict_head=1
           if fm_pr_url_parse "$url"; then
             [ "$FM_PR_PROVIDER" != github ] || strict_head=1
-            if [ "$strict_head" = 1 ] && fm_pr_poll_merge_already_notified "$state" "$id" \
-              "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
-              return 0
-            fi
           fi
           if [ "$strict_head" = 1 ]; then
             fm_dod_pr_carries_worker_head "$wt" "$meta" "$url"
