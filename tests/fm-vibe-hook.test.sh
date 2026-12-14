@@ -517,6 +517,59 @@ test_session_close_stops_the_classification_cycle() {
   pass "fm-vibe-rewake: a session close leaves no supervision cycle behind"
 }
 
+# A watcher cycle that prints its startup line and then fails must count as a
+# failure: the rewaker reaches its bounded retry, records the durable check wake,
+# and stands down instead of restarting a failing watcher forever.
+test_post_start_watcher_failure_hits_bounded_retry() {
+  local home="$TMP_ROOT/watcher-fail" pid i rc
+  mkdir -p "$home/state" "$home/bin"
+  sleep 120 &
+  LOCK_PID=$!
+  printf '%s\n' "$LOCK_PID" >"$home/state/.lock"
+  : >"$home/state/probe.meta"
+  write_channel "$home" session-w "%3" "$LOCK_PID"
+  for entry in "$ROOT/bin"/*; do
+    ln -s "$entry" "$home/bin/"
+  done
+  rm -f "$home/bin/fm-watch-arm.sh"
+  cat >"$home/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in --stop) exit 0 ;; esac
+echo "watcher: started pid=$$ (beacon fresh)"
+echo "watcher: FAILED - synthetic post-start watcher crash"
+exit 1
+SH
+  chmod +x "$home/bin/fm-watch-arm.sh"
+
+  FM_HOME="$home" PATH="$home/bin:$PATH" \
+    FM_VIBE_REWAKE_POLL=1 FM_VIBE_REWAKE_WATCH_MAX_FAILS=2 FM_VIBE_REWAKE_WATCH_BACKOFF=0 \
+    "$home/bin/fm-vibe-rewake.sh" run session-w %3 "$LOCK_PID" >/dev/null 2>&1 &
+  pid=$!
+  i=0
+  while [ "$i" -lt 100 ] \
+    && ! grep -q 'vibe-rewake-watch' "$home/state/.wake-queue" 2>/dev/null \
+    && kill -0 "$pid" 2>/dev/null; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  if ! grep -q 'vibe-rewake-watch' "$home/state/.wake-queue" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    kill "$LOCK_PID" 2>/dev/null || true
+    fail "a post-start watcher failure must reach bounded retry and append the durable check wake"
+  fi
+  wait "$pid"
+  rc=$?
+  assert_equals "0" "$rc" "the rewaker exits after recording the durable watcher failure wake"
+  assert_contains "$(cat "$home/state/.wake-queue")" "vibe-rewake-watch" \
+    "the durable watcher failure wake is queued"
+  assert_contains "$(cat "$home/state/.vibe-rewake.log")" "watcher cycle failed 2 times" \
+    "the post-start failure is counted and reaches the configured bound"
+  assert_absent "$home/state/.vibe-rewake.pid" "the failed rewaker releases its pidfile"
+  kill "$LOCK_PID" 2>/dev/null || true
+  pass "fm-vibe-rewake: a watcher that starts then fails still reaches bounded retry and durable wake"
+}
+
 # --- automatic session-start repair -------------------------------------------
 
 test_ensure_repairs_a_missing_or_stale_hook() {
@@ -640,6 +693,7 @@ fm_test_run \
   test_rewaker_stands_down_when_the_lock_owner_changes \
   test_rewaker_classifies_a_status_change_into_a_delivered_wake \
   test_session_close_stops_the_classification_cycle \
+  test_post_start_watcher_failure_hits_bounded_retry \
   test_ensure_repairs_a_missing_or_stale_hook \
   test_ensure_creates_only_inside_an_existing_vibe_home \
   test_bootstrap_reports_and_repairs_the_vibe_hook

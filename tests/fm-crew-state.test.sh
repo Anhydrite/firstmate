@@ -494,6 +494,48 @@ run:
 EOF
 }
 
+run_fixing_active_quiet_word_in_activity() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: fixing
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: ""
+  findings: none
+  active_steps[1]{step,active_for,last_activity,agent_pid,round}:
+    review,12m3s,"quiet-mode test passed",44121,"auto-fix 1/3"
+EOF
+}
+
+run_fixing_active_without_activity_field() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: fixing
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: ""
+  findings: none
+  active_steps[1]{step,active_for,agent_pid,round}:
+    review,12m3s,44121,"auto-fix 1/3"
+EOF
+}
+
+run_fixing_active_reordered_with_quiet_step() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: fixing
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: ""
+  findings: none
+  active_steps[1]{step,last_activity,active_for,agent_pid,round}:
+    quiet-review,8s,12m3s,44121,"auto-fix 1/3"
+EOF
+}
+
 run_top_level_ci() {  # <branch>
   cat <<EOF
 run:
@@ -930,6 +972,21 @@ test_active_step_activity_component_tracks_the_client_verdict() {
   assert_contains "$out" "validating (fixing)" "a quiet fixing run still reports its step"
   assert_not_contains "$out" "step activity: recent" \
     "a step the client flagged as quiet mints no recency component"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_quiet_word_in_activity fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "step activity: recent" \
+    "a non-prefix quiet word in last_activity does not suppress recency"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_without_activity_field fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_not_contains "$out" "step activity: recent" \
+    "an active row without a last_activity column is not positive recency evidence"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_reordered_with_quiet_step fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "step activity: recent" \
+    "recency reads the header's last_activity column, not a quiet word in another column"
   pass "the active-step recency component follows the pipeline's own activity verdict"
 }
 

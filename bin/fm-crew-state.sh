@@ -924,7 +924,7 @@ nm_active_steps_rows() {
     /^[[:space:]]*active_steps\[[0-9]+\]\{/ { hdr = index($0, "active_steps"); inblock = 1; next }
     inblock {
       if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
-      match($0, /[^ \t]/)
+      match($0, /[^[:space:]]/)
       if (RSTART <= hdr) { inblock = 0; next }
       print
     }
@@ -942,7 +942,7 @@ nm_steps_rows() {
     /^[[:space:]]*steps\[[0-9]+\]\{/ { hdr = index($0, "steps"); inblock = 1; next }
     inblock {
       if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
-      match($0, /[^ \t]/)
+      match($0, /[^[:space:]]/)
       if (RSTART <= hdr) { inblock = 0; next }
       print
     }
@@ -957,10 +957,53 @@ nm_steps_rows() {
 # an absent table is not recency, so a run record that merely still says
 # `running` while nothing executes it never reads as alive.
 nm_run_activity_is_recent() {
-  local rows
-  rows=$(nm_active_steps_rows)
-  [ -n "$rows" ] || return 1
-  ! printf '%s\n' "$rows" | grep -q 'quiet'
+  printf '%s\n' "$RUN_OUT" | awk '
+    function field(line, want,    i, n, c, nextc, f, q, val) {
+      n = length(line); f = 1; q = 0; val = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (q) {
+          if (c == "\"") {
+            nextc = substr(line, i + 1, 1)
+            if (nextc == "\"") { val = val "\""; i++ }
+            else q = 0
+          } else val = val c
+        } else if (c == "\"") {
+          q = 1
+        } else if (c == ",") {
+          if (f == want) return val
+          f++; val = ""
+        } else val = val c
+      }
+      if (f == want) return val
+      return ""
+    }
+    /^[[:space:]]*active_steps\[[0-9]+\]\{/ {
+      hdr = index($0, "active_steps")
+      line = $0
+      sub(/^[^{]*\{/, "", line)
+      sub(/\}.*/, "", line)
+      ncols = split(line, names, ",")
+      idx = 0
+      for (i = 1; i <= ncols; i++) {
+        name = names[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+        if (name == "last_activity") { idx = i; break }
+      }
+      if (idx == 0) exit
+      inblock = 1
+      next
+    }
+    inblock {
+      if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
+      match($0, /[^[:space:]]/)
+      if (RSTART <= hdr) { inblock = 0; next }
+      val = field($0, idx)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      if (val != "" && val !~ /^quiet([[:space:]]|$)/) recent = 1
+    }
+    END { exit (recent ? 0 : 1) }
+  '
 }
 
 # 0 when a terminal failed or cancelled run ended at the ci monitor and the

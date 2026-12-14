@@ -147,15 +147,21 @@ valid_pane() {
 # those in its own tmux session, in this very directory - so only a pane whose
 # current command is not a shell counts.
 delivery_pane_by_home() {  # <dir>
-  local dir=${1%/} panes count
+  local dir=${1%/} panes pane_id cmd path match= count=0
   command -v tmux >/dev/null 2>&1 || return 1
-  panes=$(tmux list-panes -a -F '#{pane_id} #{pane_current_command} #{pane_current_path}' 2>/dev/null) || return 1
+  panes=$(tmux list-panes -a -F $'#{pane_id}\t#{pane_current_command}\t#{pane_current_path}' 2>/dev/null) || return 1
   [ -n "$panes" ] || return 1
-  panes=$(printf '%s\n' "$panes" | awk -v d="$dir" '$3 == d && $2 !~ /^(bash|sh|zsh|fish|dash|ksh)$/ { print $1 }')
-  [ -n "$panes" ] || return 1
-  count=$(printf '%s\n' "$panes" | wc -l)
+  while IFS=$'\t' read -r pane_id cmd path; do
+    [ -n "$pane_id" ] || continue
+    [ "$path" = "$dir" ] || continue
+    [ "$(fm_agent_process_classify_name "$cmd")" != shell ] || continue
+    match=$pane_id
+    count=$((count + 1))
+  done <<EOF
+$panes
+EOF
   [ "$count" -eq 1 ] || return 1
-  printf '%s' "$panes"
+  printf '%s' "$match"
 }
 
 channel_get() {  # <key>
@@ -395,14 +401,15 @@ stop_watch_cycle() {  # <own|leave>
 # reason, so the caller's queue check delivers it; a cycle that closed cleanly is
 # restarted at once; a failing one is retried a bounded number of times.
 watch_cycle_maintain() {
-  local out='' last=''
+  local out='' last='' pid rc=0
   if [ -z "$WATCH_PID" ]; then
     start_watch_cycle
     return $?
   fi
   watch_pid_alive "$WATCH_PID" && return 0
-  # bash reaps its own background child here, so the cycle's verdict is the
-  # output it printed, not an exit status this shell can no longer wait for.
+  pid=$WATCH_PID
+  wait "$pid" 2>/dev/null
+  rc=$?
   out=$(cat "${WATCH_OUT:-/dev/null}" 2>/dev/null || true)
   rm -f "${WATCH_OUT:-}" 2>/dev/null || true
   WATCH_OUT=
@@ -413,7 +420,9 @@ watch_cycle_maintain() {
     log "run: watcher cycle surfaced a queued wake pid=$$"
     return 0
   fi
-  if printf '%s\n' "$out" | grep -Eq '^watcher: (started|attached)'; then
+  if [ "$rc" -eq 0 ] \
+    && printf '%s\n' "$out" | grep -Eq '^watcher: (started|attached)' \
+    && ! printf '%s\n' "$out" | grep -Eq '^watcher: FAILED'; then
     WATCH_FAILS=0
     log "run: watcher cycle closed with nothing to surface, restarting pid=$$"
     start_watch_cycle

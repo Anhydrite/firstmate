@@ -167,6 +167,55 @@ test_two_candidate_panes_refuse() {
   pass "vibe rewake: an ambiguous home pane set refuses and is reported"
 }
 
+# A home path containing whitespace still identifies its own pane, so the
+# channel is resolved rather than left silent.
+test_home_with_whitespace_resolves_channel() {
+  make_home "home with space"
+  VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+  tmux -L "$SOCKET" new-session -d -s spaced -x 120 -y 40 -c "$HOME_DIR" 'sleep 3000'
+  local pane
+  pane=$(tmux -L "$SOCKET" display-message -p -t spaced '#{pane_id}')
+  [ -n "$pane" ] || fail "fixture broken: no pane id"
+
+  run_arm vibesession5
+
+  [ "$(channel_pane)" = "$pane" ] \
+    || fail "an idle pane on a home path with spaces was not taken as the channel: '$(channel_pane)'"
+  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  pass "vibe rewake: a home path containing whitespace still resolves the channel"
+}
+
+# Every shell the repository recognizes as a plain shell is excluded, not only
+# the common few, so a host shell on the home never becomes the channel.
+test_all_host_shells_are_not_sessions() {
+  local sh pane i
+  for sh in ash mksh tcsh csh; do
+    make_home "shell-$sh"
+    VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+    ln -s "$(command -v sleep)" "$FM_TEST_FAKEBIN/$sh"
+    tmux -L "$SOCKET" new-session -d -s "shell-$sh" -x 120 -y 40 -c "$HOME_DIR" "$FM_TEST_FAKEBIN/$sh" 3000
+    pane=$(tmux -L "$SOCKET" display-message -p -t "shell-$sh" '#{pane_id}')
+    [ -n "$pane" ] || fail "fixture broken: no pane id for $sh"
+    i=0
+    while [ "$i" -lt 20 ] && [ "$(tmux -L "$SOCKET" display-message -p -t "shell-$sh" '#{pane_current_command}')" != "$sh" ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    [ "$(tmux -L "$SOCKET" display-message -p -t "shell-$sh" '#{pane_current_command}')" = "$sh" ] \
+      || fail "fixture broken: pane command did not read '$sh'"
+
+    run_arm "vibesession-$sh"
+
+    [ -z "$(channel_pane)" ] || fail "a $sh shell pane was taken as the delivery channel"
+    case "$(queued_wakes)" in
+      *vibe-rewake-channel*) ;;
+      *) fail "an undeliverable $sh channel was not reported: $(queued_wakes)" ;;
+    esac
+    tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  done
+  pass "vibe rewake: every recognized plain shell on the home is never the session channel"
+}
+
 # A hook environment that does carry TMUX_PANE keeps using it unchanged.
 test_explicit_tmux_pane_still_wins() {
   make_home explicit-pane
@@ -193,4 +242,6 @@ test_explicit_tmux_pane_still_wins() {
 test_idle_home_pane_is_the_channel
 test_plain_shell_on_the_home_is_not_a_session
 test_two_candidate_panes_refuse
+test_home_with_whitespace_resolves_channel
+test_all_host_shells_are_not_sessions
 test_explicit_tmux_pane_still_wins
