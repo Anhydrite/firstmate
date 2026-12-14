@@ -19,8 +19,9 @@
 #     blocked outranks any later unrelated event);
 #   - the backend's agent-state probe (fm_backend_agent_state), since a pane
 #     that still exists can hold a worker that exited to its shell;
-#   - the semantic busy-state classification (fm_busy_classify_meta), whose
-#     verdict is the occupation sensor's proof that a turn is really running;
+#   - the harness's own turn signature and composer verdict (the signatures in
+#     bin/fm-composer-lib.sh, read on the captured screen), which is the
+#     occupation sensor's proof about whether a turn is really running;
 #   - captain holds, which are backlog holds of kind captain;
 #   - the project-capacity declaration (bin/fm-project-capacity-lib.sh), the
 #     away-posture spend cap (bin/fm-afk-contract.sh), and, only when
@@ -50,17 +51,20 @@
 #                   the backend cannot answer the recorded endpoint's read
 #                   (such as a failed tmux window inventory), so the next
 #                   sweep looks again rather than calling the worker dead
-#   turn-running    the occupation sensor: the backend's semantic busy-state
-#                   probe reports a turn actually executing on that session
-#   idle-watched    the occupation sensor could not tell whether a turn runs
-#                   (an unknown busy verdict for this harness), so the next
-#                   sweep looks again rather than calling the worker idle
+#   turn-running    the occupation sensor: the session's own rendering shows a
+#                   turn in flight (the backend's native busy state, or the
+#                   harness's own turn signature from bin/fm-composer-lib.sh)
+#   idle-watched    the occupation sensor cannot tell whether a turn runs (the
+#                   endpoint answers but the rendering is unreadable, or the
+#                   harness declares no turn signature), so the next sweep
+#                   looks again rather than calling the worker idle
 # Orphan reasons for an In-flight row, past every typed reason above:
-#   idle-no-turn    the occupation sensor: a live session whose busy-state
-#                   verdict is a PROVEN idle (no turn running) while its work is
-#                   still open. This is the safety net that keeps holding when
-#                   every declaration is stale or wrong - it reads the session
-#                   itself, never a status line
+#   idle-no-turn    the occupation sensor: a live session with no turn
+#                   signature on its screen and a composer it proves empty (a
+#                   session at rest) while its work is still open. This is the
+#                   safety net that keeps holding when every declaration is
+#                   stale or wrong - it reads the session itself, never a
+#                   status line
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
 #                   (worker-dead-after-done when its current declaration is
@@ -141,8 +145,8 @@ done
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
-# shellcheck source=bin/fm-busy-lib.sh
-. "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-composer-lib.sh
+. "$SCRIPT_DIR/fm-composer-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
@@ -212,6 +216,35 @@ parked_authority_gate_key() {  # <id> <state-line> -> key on stdout
   case "$step" in
     ''|*[[:space:]]*) printf 'nm-%s\n' "$run" ;;
     *) printf 'nm-%s-%s\n' "$run" "$step" ;;
+  esac
+}
+
+# The occupation sensor's one read of a session: is a turn really running on
+# it? It never consults a declaration the worker wrote.
+#   busy    the backend's native busy state, or the harness's own turn
+#           signature (bin/fm-composer-lib.sh owns the signatures, scoped to the
+#           recorded harness, vibe first among them) on the captured screen
+#   idle    no turn signature AND a composer the shared shape classifier proves
+#           empty: the session is at rest
+#   unknown everything else - an endpoint that does not answer, an unreadable
+#           capture, or a harness whose screen declares no turn signature. An
+#           absent endpoint is never read as rest.
+occupation_verdict() {  # <backend> <target> <harness> <expected-label>
+  local backend=$1 target=$2 harness=$3 label=$4 native tail40
+  [ -n "$target" ] || { printf 'unknown\n'; return 0; }
+  native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+  case "$native" in busy|idle) printf '%s\n' "$native"; return 0 ;; esac
+  fm_busy_turn_regex "$harness" >/dev/null 2>&1 || { printf 'unknown\n'; return 0; }
+  tail40=$(fm_backend_capture "$backend" "$target" 40 "$label" 2>/dev/null) \
+    || { printf 'unknown\n'; return 0; }
+  if printf '%s\n' "$tail40" | grep -v '^[[:space:]]*$' | tail -12 \
+    | fm_busy_lines_match "$harness"; then
+    printf 'busy\n'
+    return 0
+  fi
+  case "$(FM_COMPOSER_HARNESS="$harness" fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null)" in
+    empty) printf 'idle\n' ;;
+    *) printf 'unknown\n' ;;
   esac
 }
 
@@ -359,8 +392,9 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   # session itself. A live session is progressing while a turn is really
   # running; a proven idle with its work still open is an orphan naming the
   # item. An unknown verdict proves nothing about the turn, so it is not idle.
-  verdict=$(fm_busy_classify_meta "$meta" "$id" "$STATE")
-  case "${verdict%% *}" in
+  verdict=$(occupation_verdict "$(fm_backend_of_meta "$meta")" \
+    "$(fm_backend_target_of_meta "$meta")" "$(fm_meta_get "$meta" harness)" "fm-$id")
+  case "$verdict" in
     busy) emit progressing "$id" turn-running; continue ;;
     idle) emit orphan "$id" idle-no-turn; continue ;;
   esac

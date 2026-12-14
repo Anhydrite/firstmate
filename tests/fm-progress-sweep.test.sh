@@ -29,8 +29,10 @@ reap() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
 
 # A fake tmux that reports FM_FAKE_LIVE_PANES (space-separated %ids) as the
 # only live panes, FM_FAKE_WINDOWS (space-separated names) as every session's
-# windows, and FM_FAKE_PANE_CMD as each pane's current command; and a canned
-# crew-state that answers FM_FAKE_CREW_STATE_<id>.
+# windows, FM_FAKE_PANE_CMD as each pane's current command, and
+# FM_FAKE_SCREEN_<pane> as each pane's captured screen (the occupation sensor
+# reads that rendering, so a case sets the screen it wants the sensor to see);
+# and a canned crew-state that answers FM_FAKE_CREW_STATE_<id>.
 make_fakebin() {  # <dir>
   local fb="$1/fakebin"
   mkdir -p "$fb"
@@ -50,8 +52,22 @@ case "${1:-}" in
     ;;
   display-message)
     case "${*: -1}" in
+      '#{cursor_y}') printf '%s\n' "${FM_FAKE_CURSOR_Y:-0}" && exit 0 ;;
       '#{pane_current_command}') [ -n "${FM_FAKE_PANE_CMD:-}" ] && printf '%s\n' "$FM_FAKE_PANE_CMD" && exit 0 ;;
     esac
+    ;;
+  capture-pane)
+    target=
+    prev=
+    for arg in "$@"; do
+      [ "$prev" = -t ] && target=$arg
+      prev=$arg
+    done
+    key=$(printf '%s' "$target" | tr -c 'A-Za-z0-9' '_')
+    var="FM_FAKE_SCREEN_$key"
+    [ -n "${!var:-}" ] || exit 1
+    printf '%s\n' "${!var}"
+    exit 0
     ;;
 esac
 exit 1
@@ -315,33 +331,33 @@ test_sweep_parked_authority_gate_outranks_a_declared_wait() {
 }
 
 # A live session whose pane no longer matches its declarations: the
-# occupation sensor reads whether a turn is really running on that session, so
-# a turn in flight is progress, a live session with no turn and open work
-# surfaces by name, and finished work never produces an occupancy line.
-write_busy_state() {  # <home> <id> <busy|idle>
-  printf 'g1\n' > "$1/state/$2.busy-gen"
-  printf 'v1 gen=g1 seq=1 state=%s source=claude-hook event=prompt ts=%s\n' "$3" "$OLD" \
-    > "$1/state/$2.busy-state"
-}
-
+# occupation sensor reads whether a turn is really running on that session,
+# never what the worker declared. It reads the harness's own turn rendering
+# (Vibe's `Esc/Ctrl+C to interrupt` live-turn row over a bare `>` composer), so
+# a running turn is progress, a live session at rest with open work surfaces by
+# name, finished work keeps its landing reason, and an endpoint that does not
+# answer is never read as rest.
 test_sweep_occupation_sensor_reads_the_session_not_its_declarations() {
   local home out
   home=$(make_home pred-occupancy)
-  add_inflight "$home" inturn %60 "working [at=$OLD]: supposedly running" harness=claude
-  add_inflight "$home" noturn %61 "working [at=$OLD]: supposedly running" harness=claude
-  add_inflight "$home" finished %62 "done [at=$OLD]: ready to land" harness=claude yolo=on
-  write_busy_state "$home" inturn busy
-  write_busy_state "$home" noturn idle
-  write_busy_state "$home" finished idle
+  add_inflight "$home" inturn %60 "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" noturn %61 "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" finished %62 "done [at=$OLD]: ready to land" harness=vibe yolo=on
+  add_inflight "$home" gone %63 "working [at=$OLD]: supposedly running" harness=vibe
   out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%60 %61 %62" \
+    "FM_FAKE_SCREEN__60=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN__61=> " \
+    "FM_FAKE_SCREEN__62=> " \
     "FM_FAKE_CREW_STATE_finished=state: done · source: run-step · checks green") || fail "sweep failed: $out"
   assert_equals "progressing turn-running" "$(row_of "$out" inturn)" \
     "a session with a turn actually running must stay silent"
   assert_equals "orphan idle-no-turn" "$(row_of "$out" noturn)" \
-    "a live session with no turn and open work must surface by name though its declaration says working"
+    "a live session at rest with open work must surface by name though its declaration says working"
   assert_equals "orphan ready-to-land" "$(row_of "$out" finished)" \
     "finished work keeps its landing reason and never an occupancy line"
-  pass "sweep: the occupation sensor names a live session with no turn, and finished or running work stays silent"
+  assert_equals "orphan worker-dead" "$(row_of "$out" gone)" \
+    "an endpoint that does not answer is never read as a session at rest"
+  pass "sweep: the occupation sensor names a live session with no turn, and finished or answering-running work stays silent"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {

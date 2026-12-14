@@ -578,37 +578,42 @@ FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT='^[[:space:]]*(🌑|🌒|🌓|🌔|🌕|🌖
 # composer verdict for vibe because the CLI publishes no hook or event stream.
 FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT='Esc/Ctrl\+C to interrupt'
 
+fm_busy_turn_regex() {  # [harness] -> the declared turn signature on stdout
+  local harness=${1:-}
+  if [ -n "${FM_BUSY_REGEX:-}" ]; then
+    printf '%s' "$FM_BUSY_REGEX"
+    return 0
+  fi
+  case "$harness" in
+    claude) printf '%s' "$FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT" ;;
+    devin) printf '%s' "$FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT" ;;
+    cortex) printf '%s' "$FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT" ;;
+    hermes) printf '%s' '^[[:space:]]*─.*·[[:space:]]*[0-9]+([.][0-9]+)?s[[:space:]]*│|^[[:space:]]*([a-z0-9][a-z0-9_-]*[[:space:]]+)?❯[[:space:]]+Ctrl[+]C to interrupt…' ;;
+    commandcode) printf '%s' "$FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT" ;;
+    codex) printf '%s' "$FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT" ;;
+    opencode) printf '%s' "$FM_DELIVERY_OPENCODE_BUSY_REGEX_DEFAULT" ;;
+    pi|pi-signed) printf '%s' "$FM_DELIVERY_PI_BUSY_REGEX_DEFAULT" ;;
+    omp) printf '%s' "$FM_DELIVERY_OMP_BUSY_REGEX_DEFAULT" ;;
+    grok) printf '%s' "$FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT" ;;
+    agy) printf '%s' "$FM_DELIVERY_AGY_BUSY_REGEX_DEFAULT" ;;
+    polytoken) printf '%s' "$FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT" ;;
+    kiro) printf '%s' "$FM_DELIVERY_KIRO_BUSY_REGEX_DEFAULT" ;;
+    kimi) printf '%s' "$FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT" ;;
+    vibe) printf '%s' "$FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT" ;;
+    cursor) printf '%s' "$FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT" ;;
+    '') printf '%s' "$FM_DELIVERY_BUSY_REGEX_DEFAULT" ;;
+    *)
+      # A supplied harness must never borrow another harness's signature.
+      # Register its verified signature explicitly before classifying it busy.
+      return 1
+      ;;
+  esac
+}
+
 fm_busy_lines_match() {  # [harness]
   local harness=${1:-} lines regex
   IFS= read -r -d '' lines || true
-  if [ -n "${FM_BUSY_REGEX:-}" ]; then
-    regex=$FM_BUSY_REGEX
-  else
-    case "$harness" in
-      claude) regex=$FM_DELIVERY_CLAUDE_BUSY_REGEX_DEFAULT ;;
-      devin) regex=$FM_DELIVERY_DEVIN_BUSY_REGEX_DEFAULT ;;
-      cortex) regex=$FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT ;;
-      hermes) regex='^[[:space:]]*─.*·[[:space:]]*[0-9]+([.][0-9]+)?s[[:space:]]*│|^[[:space:]]*([a-z0-9][a-z0-9_-]*[[:space:]]+)?❯[[:space:]]+Ctrl[+]C to interrupt…' ;;
-      commandcode) regex=$FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT ;;
-      codex) regex=$FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT ;;
-      opencode) regex=$FM_DELIVERY_OPENCODE_BUSY_REGEX_DEFAULT ;;
-      pi|pi-signed) regex=$FM_DELIVERY_PI_BUSY_REGEX_DEFAULT ;;
-      omp) regex=$FM_DELIVERY_OMP_BUSY_REGEX_DEFAULT ;;
-      grok) regex=$FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT ;;
-      agy) regex=$FM_DELIVERY_AGY_BUSY_REGEX_DEFAULT ;;
-      polytoken) regex=$FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT ;;
-      kiro) regex=$FM_DELIVERY_KIRO_BUSY_REGEX_DEFAULT ;;
-      kimi) regex=$FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT ;;
-      vibe) regex=$FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT ;;
-      cursor) regex=$FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT ;;
-      '') regex=$FM_DELIVERY_BUSY_REGEX_DEFAULT ;;
-      *)
-        # A supplied harness must never borrow another harness's signature.
-        # Register its verified signature explicitly before classifying it busy.
-        regex=
-        ;;
-    esac
-  fi
+  regex=$(fm_busy_turn_regex "$harness") || return 1
   [ -n "$regex" ] && printf '%s' "$lines" | grep -qiE "$regex"
 }
 
