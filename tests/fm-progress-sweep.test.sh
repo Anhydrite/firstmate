@@ -338,6 +338,21 @@ test_sweep_parked_authority_gate_outranks_a_declared_wait() {
   pass "sweep: a parked ask-user gate outranks a declared wait and names its key"
 }
 
+# A parked gate owed a human must surface by its own key even when the status
+# log carries no declared wait at all: the gate key is read from the very
+# crew-state line the parked verdict came from.
+test_sweep_parked_state_gate_names_its_key() {
+  local home out
+  home=$(make_home pred-parked-key)
+  add_inflight "$home" parkedkey %52 "working [at=$OLD]: validating"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%52" \
+    "FM_FAKE_CREW_STATE_parkedkey=state: parked · source: run-step · parked at fix_review: 2 finding(s) · ask-user: authority decision · run: run-77 · ask-user findings checksum: def456") \
+    || fail "sweep failed: $out"
+  assert_equals "orphan stopped-awaiting-authority:nm-run-77-fix_review" "$(row_of "$out" parkedkey)" \
+    "a parked ask-user gate with no declared wait must name its own gate key"
+  pass "sweep: a parked state gate names its key without a declared wait"
+}
+
 # A live session whose pane no longer matches its declarations: the
 # occupation sensor reads whether a turn is really running on that session,
 # never what the worker declared. It reads the harness's own turn rendering
@@ -373,6 +388,28 @@ test_sweep_occupation_sensor_reads_the_session_not_its_declarations() {
   assert_equals "orphan worker-dead" "$(row_of "$out" gone)" \
     "an endpoint that does not answer is never read as a session at rest"
   pass "sweep: the occupation sensor names a live session with no turn, and finished, shell, or absent sessions are never read as rest"
+}
+
+# A declared paused wait never outranks the session itself: a Vibe worker that
+# wrote `paused [wait=job]` while its turn is still running is progress, and one
+# whose session is proven at rest with its work still open surfaces by name.
+test_sweep_occupation_sensor_outranks_a_declared_pause() {
+  local home out
+  home=$(make_home pred-occupancy-paused)
+  add_inflight "$home" pauserest fm:pauserest \
+    "paused [wait=job] [at=$OLD]: drive call, until 12:10Z" harness=vibe
+  add_inflight "$home" pausebusy fm:pausebusy \
+    "paused [wait=job] [at=$OLD]: drive call, until 12:10Z" harness=vibe
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS="pauserest pausebusy" \
+    FM_FAKE_PANE_CMD_fm_pauserest=vibe FM_FAKE_PANE_CMD_fm_pausebusy=vibe \
+    "FM_FAKE_SCREEN_fm_pauserest=> " \
+    "FM_FAKE_SCREEN_fm_pausebusy=⣾ Generating… (8s Esc/Ctrl+C to interrupt)") \
+    || fail "sweep failed: $out"
+  assert_equals "orphan idle-no-turn" "$(row_of "$out" pauserest)" \
+    "a proven-rest session surfaces by name even behind a declared paused wait"
+  assert_equals "progressing turn-running" "$(row_of "$out" pausebusy)" \
+    "a running turn outranks a declared paused wait"
+  pass "sweep: the occupation sensor outranks a declared paused wait"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {
@@ -644,7 +681,9 @@ fm_test_run \
   test_sweep_unanswered_or_stopped_work_is_an_orphan \
   test_sweep_unreadable_endpoint_is_not_a_dead_worker \
   test_sweep_parked_authority_gate_outranks_a_declared_wait \
+  test_sweep_parked_state_gate_names_its_key \
   test_sweep_occupation_sensor_reads_the_session_not_its_declarations \
+  test_sweep_occupation_sensor_outranks_a_declared_pause \
   test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \

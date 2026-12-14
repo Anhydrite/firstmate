@@ -39,16 +39,18 @@
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   plain hold for a dated hold with no kind)
 #   paused          the status log's current declared paused: wait - unless
-#                   bin/fm-crew-state.sh reports a parked ask-user gate, which
-#                   outranks a wait the worker declared itself (stopped-
-#                   awaiting-authority below)
+#                   bin/fm-crew-state.sh reports a parked ask-user gate, or
+#                   the occupation sensor proves a running turn or a session
+#                   at rest, either of which outranks a declared wait
 #   captain-held    the status log's verified captain-held transfer
 #   grace           under FM_PROGRESS_GRACE_SECS (default 600) since the newest
 #                   of the status log, the task record, or a steering-inbox
 #                   message - so a just-answered worker has time to restart
 #   working         bin/fm-crew-state.sh reports the worker working from a
-#                   run step or the pane (never from the status log alone)
-#   paused          bin/fm-crew-state.sh reports a paused run step or pane
+#                   run step or the pane (never from the status log alone) -
+#                   unless the occupation sensor proves otherwise
+#   paused          bin/fm-crew-state.sh reports a paused run step or pane -
+#                   likewise unless the occupation sensor proves otherwise
 #   endpoint-unreadable
 #                   the backend cannot answer the recorded endpoint's read
 #                   (such as a failed tmux window inventory), so the next
@@ -62,7 +64,8 @@
 #                   window (agent-dead/missing/unreadable/unverified), an
 #                   undeclared harness turn signature, an unreadable capture or
 #                   composer. Never a session at rest, and never a wake
-# Orphan reasons for an In-flight row, past every typed reason above:
+# Orphan reasons for an In-flight row (idle-no-turn outranks the declared
+# paused and working reasons above):
 #   idle-no-turn    the occupation sensor: a live session with no turn
 #                   signature on its screen and a composer it proves empty (a
 #                   session at rest) while its work is still open. This is the
@@ -184,13 +187,10 @@ crew_state_line() {  # <id>
 # leading `state: <verb> · source: <source>` tokens are read; the detail prose
 # never is. working and paused count only from a live source (run-step or
 # pane): a status-log working or paused is the last event, not the current
-# state. The line the verdict came from is left in CREW_STATE_LAST_LINE so a
-# caller can read its gate component without a second read.
-CREW_STATE_LAST_LINE=''
-crew_state_verb() {  # <id>
-  local line verb src
-  CREW_STATE_LAST_LINE=$(crew_state_line "$1")
-  line=$CREW_STATE_LAST_LINE
+# state.
+crew_state_verb() {  # <id> [state-line]
+  local line=$2 verb src
+  [ -n "$line" ] || line=$(crew_state_line "$1")
   case "$line" in state:\ *) ;; *) printf 'unknown\n'; return ;; esac
   verb=${line#state: }; verb=${verb%% *}
   src=${line#* · source: }; src=${src%% *}
@@ -282,6 +282,20 @@ occupation_verdict() {  # <backend> <target> <harness> <expected-label>
   esac
 }
 
+# Emit for the sensor's two positive proofs only. Returns non-zero when the
+# sensor cannot decide, so a reason the worker declared may still stand.
+occupation_emit_positive() {  # <id> <meta>
+  local out verdict
+  out=$(occupation_verdict "$(fm_backend_of_meta "$2")" \
+    "$(fm_backend_target_of_meta "$2")" "$(fm_meta_get "$2" harness)" "fm-$1")
+  verdict=${out%% *}
+  case "$verdict" in
+    busy) emit progressing "$1" turn-running ;;
+    idle) emit orphan "$1" idle-no-turn ;;
+    *) return 1 ;;
+  esac
+}
+
 endpoint_alive() {  # <meta>
   local meta=$1 backend target id
   backend=$(fm_backend_of_meta "$meta")
@@ -366,15 +380,18 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
       emit orphan "$id" "stopped-awaiting-authority:$gate_key"
       continue
     fi
+    if occupation_emit_positive "$id" "$meta"; then continue; fi
     emit progressing "$id" paused
     continue
   fi
   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
   if [ ! -f "$meta" ]; then emit orphan "$id" no-task-record; continue; fi
-  verb=$(crew_state_verb "$id")
+  state_line=$(crew_state_line "$id")
+  verb=$(crew_state_verb "$id" "$state_line")
   case "$verb" in
-    working) emit progressing "$id" working; continue ;;
-    paused) emit progressing "$id" paused; continue ;;
+    working|paused)
+      if occupation_emit_positive "$id" "$meta"; then continue; fi
+      emit progressing "$id" "$verb"; continue ;;
   esac
   last=$(status_current_line "$STATE/$id.status" "$(fm_meta_get "$meta" kind)")
   if ! endpoint_alive "$meta"; then
@@ -410,7 +427,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   fi
   case "$verb" in
     parked)
-      if gate_key=$(parked_authority_gate_key "$id" "$CREW_STATE_LAST_LINE"); then
+      if gate_key=$(parked_authority_gate_key "$id" "$state_line"); then
         emit orphan "$id" "stopped-awaiting-authority:$gate_key"
       else
         emit orphan "$id" stopped-parked
