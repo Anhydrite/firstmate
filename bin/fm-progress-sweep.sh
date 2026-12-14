@@ -189,8 +189,8 @@ crew_state_line() {  # <id>
 # pane): a status-log working or paused is the last event, not the current
 # state.
 crew_state_verb() {  # <id> [state-line]
-  local line=$2 verb src
-  [ -n "$line" ] || line=$(crew_state_line "$1")
+  local line=${2-} verb src
+  if [ "$#" -lt 2 ]; then line=$(crew_state_line "$1"); fi
   case "$line" in state:\ *) ;; *) printf 'unknown\n'; return ;; esac
   verb=${line#state: }; verb=${verb%% *}
   src=${line#* · source: }; src=${src%% *}

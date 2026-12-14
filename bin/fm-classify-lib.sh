@@ -2916,7 +2916,9 @@ FM_GATE_FINDINGS_CHECKSUM_PREFIX='ask-user findings checksum: '
 crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
   local id=$1 line=${2-} state src rest part human='' run=''
   [ -n "$id" ] || return 1
-  [ -n "$line" ] || line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  if [ "$#" -lt 2 ]; then
+    line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  fi
   case "$line" in state:*) ;; *) return 1 ;; esac
   state=${line#state: }; state=${state%% *}
   [ "$state" = parked ] || return 1
