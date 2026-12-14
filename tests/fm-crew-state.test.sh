@@ -1382,10 +1382,12 @@ test_gate_block_parked_not_superseded() {
 
 test_ci_ready_done_log_beats_monitoring_run() {
   reset_fakes
-  local d; d=$(new_case ci-ready)
+  local d sha; d=$(new_case ci-ready)
   make_repo_on_branch "$d/wt" fm/feat-ci
+  sha=$(git -C "$d/wt" rev-parse HEAD)
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-ci.meta" "window=fm:fm-feat-ci" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-ci.meta" "window=fm:fm-feat-ci" "worktree=$d/wt" "kind=ship" \
+    "pr=https://github.com/o/r/pull/2" "pr_head=$sha" 'pr_mergeable=MERGEABLE'
   printf 'done: PR https://github.com/o/r/pull/2 checks green\n' > "$d/state/feat-ci.status"
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-ci)"
   local out; out=$(run_crew_state "$d" feat-ci)
@@ -2628,11 +2630,13 @@ EOF
 
 test_coarse_run_does_not_probe_other_branch_ci_log_for_ready_status() {
   reset_fakes
-  local d short; d=$(new_case coarse-ready-other-log)
+  local d short sha; d=$(new_case coarse-ready-other-log)
   make_repo_on_branch "$d/wt" fm/feat-coarseready
   short=$(git -C "$d/wt" rev-parse --short=7 HEAD)
+  sha=$(git -C "$d/wt" rev-parse HEAD)
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-coarseready.meta" "window=fm:fm-feat-coarseready" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-coarseready.meta" "window=fm:fm-feat-coarseready" "worktree=$d/wt" "kind=ship" \
+    "pr=https://github.com/o/r/pull/4" "pr_head=$sha" 'pr_mergeable=MERGEABLE'
   printf 'done: PR https://github.com/o/r/pull/4 checks green\n' > "$d/state/feat-coarseready.status"
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/other-crew)"
   FM_FAKE_RUNS_LIST="$(cat <<EOF
@@ -2684,7 +2688,7 @@ test_unpushed_ship_done_is_blocked() {
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/unpushed.meta" \
     "window=fm:fm-unpushed" "worktree=$d/wt" "project=$d/wt" \
-    "kind=ship" "mode=no-mistakes" "harness=claude"
+    "kind=ship" "mode=no-mistakes" "harness=claude" "pr=https://example.test/o/r/pull/9"
   printf 'done: PR https://example.test/o/r/pull/9 checks green\n' \
     > "$d/state/unpushed.status"
   FM_FAKE_AXI_STATUS=""

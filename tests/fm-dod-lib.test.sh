@@ -13,7 +13,19 @@ TMP_ROOT=$(fm_test_tmproot fm-dod-lib)
 fm_git_identity fmtest fmtest@example.invalid
 
 accept_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta>]
-  fm_dod_accept_ship_done "$@"
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url
+  if [ -z "$state" ] && [ -z "$id" ] && [ -z "$meta" ] && [ "$kind" = ship ] \
+    && { [ "$mode" = no-mistakes ] || [ -z "$mode" ]; }; then
+    url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")" 2>/dev/null || true)
+    if [ -n "$url" ]; then
+      state="$TMP_ROOT/accept-state"
+      id="accept-task"
+      meta="$state/accept-task.meta"
+      mkdir -p "$state"
+      printf 'kind=ship\nmode=%s\nworktree=%s\nproject=%s\npr=%s\n' "$mode" "$wt" "$project" "$url" > "$meta"
+    fi
+  fi
+  fm_dod_accept_ship_done "$kind" "$mode" "$wt" "$project" "$line" "$state" "$id" "$meta" "${9:-}"
 }
 
 write_merge_marker() {  # <state> <id> <provider> <host> <path> <number>
@@ -506,17 +518,112 @@ test_recorded_conflicting_pr_is_refused() {
     *"recorded conflicting"*) ;;
     *) fail "the refusal did not name the conflict: $reason" ;;
   esac
-  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/9\npr_head=%s\n' \
-    "$wt" "$repo" "$head" > "$meta"
-  reason=$(accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/9 checks green" \
-    "$state" conflict "$meta")
-  rc=$?
-  [ "$rc" -eq 1 ] || fail "a pull request with no recorded merge state was accepted as done (exit $rc)"
-  case "$reason" in
-    *"no recorded conflict-free merge state"*) ;;
-    *) fail "the refusal did not name the missing merge state: $reason" ;;
-  esac
+  for verdict in '' $'\npr_mergeable=UNKNOWN'; do
+    printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/9\npr_head=%s%s\n' \
+      "$wt" "$repo" "$head" "$verdict" > "$meta"
+    reason=$(accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/9 checks green" \
+      "$state" conflict "$meta")
+    rc=$?
+    [ "$rc" -eq 1 ] || fail "a pull request with missing or UNKNOWN merge state was accepted as done (exit $rc)"
+    case "$reason" in
+      *"no recorded conflict-free merge state"*) ;;
+      *) fail "the refusal did not name the missing merge state: $reason" ;;
+    esac
+  done
   pass "a conflicting or unproven pull request is refused"
+}
+
+
+# A done naming a PR the task has not recorded, or one different from its
+# recorded pr=, is refused even when the worker branch is pushed and reachable.
+test_done_pr_identity_is_enforced_even_when_head_is_pushed() {
+  local repo wt state meta reason rc
+  repo="$TMP_ROOT/identity-repo"
+  wt="$TMP_ROOT/identity-wt"
+  state="$TMP_ROOT/identity-state"
+  mkdir -p "$state"
+  fm_git_worktree "$repo" "$wt" fm/identity
+  git -C "$wt" commit -q --allow-empty -m 'pushed worker head'
+  git -C "$wt" update-ref refs/remotes/origin/fm/identity "$(git -C "$wt" rev-parse HEAD)"
+  meta="$state/identity.meta"
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\n' "$wt" "$repo" > "$meta"
+  reason=$(fm_dod_accept_ship_done ship no-mistakes "$wt" "$repo" \
+    "done: PR https://example.test/o/r/pull/2 checks green" "$state" identity "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a done naming an unregistered PR was accepted (exit $rc)"
+  case "$reason" in
+    *"records no pull request"*) ;;
+    *) fail "unregistered-PR refusal did not name the missing recorded PR: $reason" ;;
+  esac
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://example.test/o/r/pull/1\n' \
+    "$wt" "$repo" > "$meta"
+  reason=$(fm_dod_accept_ship_done ship no-mistakes "$wt" "$repo" \
+    "done: PR https://example.test/o/r/pull/2 checks green" "$state" identity "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a done naming a different PR than recorded was accepted (exit $rc)"
+  case "$reason" in
+    *"records https://example.test/o/r/pull/1"*) ;;
+    *) fail "mismatched-PR refusal did not name the recorded PR: $reason" ;;
+  esac
+  fm_dod_pr_carries_worker_head "$wt" "$meta" "https://example.test/o/r/pull/2" >/dev/null \
+    && fail "the recorded-head helper accepted a URL that differs from meta pr="
+  pass "done PR identity is enforced even when the worker head is pushed"
+}
+
+# A recorded forge head that is missing from the worker copy is fetched through
+# the bounded remote refresh and then accepted without a manual fetch.
+test_unfetched_forge_head_is_fetched_before_refusing() {
+  local repo wt origin gate meta state worker_head forge_head
+  repo="$TMP_ROOT/autofetch-repo"
+  wt="$TMP_ROOT/autofetch-wt"
+  origin="$TMP_ROOT/autofetch-origin.git"
+  gate="$TMP_ROOT/autofetch-gate"
+  state="$TMP_ROOT/autofetch-state"
+  mkdir -p "$state"
+  fm_git_worktree "$repo" "$wt" fm/autofetch
+  git -C "$wt" commit -q --allow-empty -m 'worker head pushed when the PR opened'
+  worker_head=$(git -C "$wt" rev-parse HEAD)
+  origin=$(git -C "$wt" remote get-url origin)
+  git clone -q "$wt" "$gate"
+  git -C "$gate" remote set-url origin "$origin"
+  git -C "$gate" commit -q --allow-empty -m 'pipeline fix round on the forge'
+  forge_head=$(git -C "$gate" rev-parse HEAD)
+  git -C "$gate" push -q origin "HEAD:refs/heads/fm/autofetch"
+  ! git -C "$wt" cat-file -e "$forge_head^{commit}" 2>/dev/null \
+    || fail "fixture: the worker copy already holds the forge head"
+  meta="$state/autofetch.meta"
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/12\npr_head=%s\npr_mergeable=MERGEABLE\n' \
+    "$wt" "$repo" "$forge_head" > "$meta"
+  fm_dod_accept_ship_done ship no-mistakes "$wt" "$repo" \
+    "done: PR https://github.com/o/r/pull/12 checks green" "$state" autofetch "$meta" >/dev/null \
+    || fail "an unfetched forge head reachable through the bounded refresh was refused"
+  git -C "$wt" cat-file -e "$forge_head^{commit}" 2>/dev/null \
+    || fail "the accepted forge head was not fetched into the worker copy"
+  pass "an unfetched forge head is fetched through the bounded refresh and accepted"
+}
+
+test_failed_forge_head_fetch_refuses_with_reason() {
+  local repo wt meta state missing_head reason rc
+  repo="$TMP_ROOT/fetchfail-repo"
+  wt="$TMP_ROOT/fetchfail-wt"
+  state="$TMP_ROOT/fetchfail-state"
+  mkdir -p "$state"
+  fm_git_worktree "$repo" "$wt" fm/fetchfail
+  git -C "$wt" commit -q --allow-empty -m 'worker head'
+  git -C "$wt" remote set-url origin "file://$TMP_ROOT/fetchfail-missing.git"
+  missing_head=0123456789abcdef0123456789abcdef01234567
+  meta="$state/fetchfail.meta"
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/13\npr_head=%s\npr_mergeable=MERGEABLE\n' \
+    "$wt" "$repo" "$missing_head" > "$meta"
+  reason=$(fm_dod_accept_ship_done ship no-mistakes "$wt" "$repo" \
+    "done: PR https://github.com/o/r/pull/13 checks green" "$state" fetchfail "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "an unprovable forge head was accepted after a failed refresh (exit $rc)"
+  case "$reason" in
+    *"not in this copy after the bounded refresh failed for remote: origin"*) ;;
+    *) fail "failed forge-head fetch refusal did not give its concrete reason: $reason" ;;
+  esac
+  pass "a bounded refresh that cannot produce the forge head refuses with the concrete reason"
 }
 
 # A direct-PR worker pushes from its own copy: a commit made after the PR's
@@ -760,6 +867,9 @@ test_merge_marker_binds_to_the_named_pr
 test_forge_recorded_head_ahead_of_the_copy_is_accepted
 test_recorded_head_behind_the_branch_is_refused
 test_recorded_conflicting_pr_is_refused
+test_done_pr_identity_is_enforced_even_when_head_is_pushed
+test_unfetched_forge_head_is_fetched_before_refusing
+test_failed_forge_head_fetch_refuses_with_reason
 test_direct_pr_recorded_head_does_not_cover_unpushed_commit
 test_ci_ready_requires_pr_reference
 test_ci_ready_variants_are_gated

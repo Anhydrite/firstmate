@@ -146,6 +146,19 @@ pr_check_pr_retired() {  # <id> <recorded-url>
   fm_pr_poll_retirement_parse "$STATE/$1.pr-poll-retirement" && [ "$FM_PR_RETIRE_URL" = "$2" ]
 }
 
+pr_check_pr_head_record_complete() {  # <meta> <url>
+  local meta=$1 url=$2 head mergeable
+  fm_pr_url_parse "$url" || return 1
+  [ "$FM_PR_PROVIDER" = github ] || return 0
+  head=$(grep '^pr_head=' "$meta" | tail -1 | cut -d= -f2- || true)
+  mergeable=$(grep '^pr_mergeable=' "$meta" | tail -1 | cut -d= -f2- || true)
+  fm_pr_head_valid "$head" || return 1
+  case "$mergeable" in
+    MERGEABLE | CONFLICTING) return 0 ;;
+  esac
+  return 1
+}
+
 pr_check_scan() {
   local budget start meta id kind url recorded replaces left refused timed_out marker note line err rc tmp candidates='' cursor_file cursor
   local refresh_deadline attempted now
@@ -166,7 +179,10 @@ pr_check_scan() {
     pr_check_pr_retired "$id" "$recorded" && continue
     replaces=
     if [ "$recorded" = "$url" ]; then
-      ! fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" || continue
+      if fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" \
+        && pr_check_pr_head_record_complete "$STATE/$id.meta" "$url"; then
+        continue
+      fi
     elif [ -n "$recorded" ]; then
       fm_dod_status_names_pr "$STATE/$id.status" "$recorded" || continue
       replaces=$recorded
@@ -358,9 +374,9 @@ fi
 # fm_dod_pr_carries_worker_head requires the recorded head to carry the worker
 # copy's branch head and this verdict to read MERGEABLE. Reading it later from
 # the scan that publishes an inactive terminal outcome would put a forge call in
-# a path that only reads local state. A forge that has not computed mergeability
-# (UNKNOWN) records neither fact, so the record never claims a verdict it does
-# not have.
+# a path that only reads local state. An UNKNOWN mergeability is recorded as
+# UNKNOWN, so the ready gate refuses until a later registration obtains a real
+# verdict instead of falling through to a weaker check.
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_HEAD=
 PR_MERGEABLE=
@@ -370,20 +386,23 @@ if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/d
     && [ -n "$REMOTE_READ" ]; then
     if fm_pr_head_valid "${REMOTE_READ%% *}"; then
       PR_HEAD=${REMOTE_READ%% *}
-      # A mergeability the forge has not computed yet is not a verdict: record
-      # neither fact then, so the ready gate falls back to its named-head
-      # reachability test instead of refusing every later done on a stale
-      # UNKNOWN. Only a real verdict arms the stricter record.
       case "${REMOTE_READ##* }" in
-        MERGEABLE | CONFLICTING) PR_MERGEABLE=${REMOTE_READ##* } ;;
+        MERGEABLE | CONFLICTING | UNKNOWN) PR_MERGEABLE=${REMOTE_READ##* } ;;
       esac
-      [ -n "$PR_MERGEABLE" ] || PR_HEAD=
     fi
   fi
 fi
 
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
+if [ -n "$PR_HEAD" ] && [ -n "$WT" ] && [ -d "$WT" ] && fm_dod_forge_head_is_named_head "$MODE"; then
+  if ! fm_dod_ensure_pr_head_in_copy "$WT" "$META" "$PR_HEAD" \
+    && [ -n "$(git -C "$WT" remote 2>/dev/null)" ]; then
+    printf 'error: the pull request head %s is not in this copy%s, so registration cannot prove it carries the branch head\n' \
+      "$PR_HEAD" "${FM_DOD_REFRESH_FAILED:+ after the bounded refresh failed for remote: $FM_DOD_REFRESH_FAILED}" >&2
+    exit 1
+  fi
+fi
 # The gate is asked about the ready report this task's worker was told to give;
 # on a Gerrit change both publishing modes report the same published line.
 case "$PROVIDER:$MODE" in
@@ -397,7 +416,7 @@ FM_DOD_REFRESH_REMOTES=1
 # that lock while still taking the live metadata lock.
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" \
-    "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}"); then
+    "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}" 1); then
   echo "error: $GATE_REASON" >&2
   exit 1
 fi

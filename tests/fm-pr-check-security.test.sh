@@ -913,6 +913,67 @@ test_merge_rerecord_refreshes_before_refusing() {
   pass "the merge-time re-record refreshes before refusing: origin's unfetched head is accepted, an unpushed one refused"
 }
 
+# A recorded GitHub head missing its mergeable verdict is repaired by the scan,
+# including an UNKNOWN the forge had not computed at first registration.
+test_scan_repairs_missing_or_unknown_mergeable_record() {
+  local dir state head
+  dir=$(make_case scan-repair-mergeable)
+  state="$dir/home/state"
+  write_task_meta "$dir" task-a
+  head=$(git -C "$dir/wt" rev-parse HEAD)
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/7 checks green' > "$state/task-a.status"
+
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=UNKNOWN run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the initial scan failed: $(cat "$dir/stderr")"
+  grep -qxF "pr_head=$head" "$state/task-a.meta" || fail "registration did not record the forge head"
+  grep -qxF 'pr_mergeable=UNKNOWN' "$state/task-a.meta" \
+    || fail "registration did not preserve an UNKNOWN mergeable verdict"
+
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
+    || fail "the scan skipped a valid poll whose mergeable verdict was UNKNOWN"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "repair broke the merge poll"
+
+  sed -i.bak '/^pr_mergeable=/d' "$state/task-a.meta" && rm -f "$state/task-a.meta.bak"
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the missing-verdict repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
+    || fail "the scan skipped a valid poll that lacked a mergeable record"
+  pass "the scan repairs a recorded GitHub head with a missing or UNKNOWN mergeable verdict"
+}
+
+# A normal no-mistakes registration with a forge-reported head fetches a head
+# object the worker copy has not seen, so the later done gate can check ancestry.
+test_registration_fetches_recorded_pr_head() {
+  local dir state wt origin gate head
+  dir=$(make_case registration-fetch-head)
+  state="$dir/home/state"
+  wt="$dir/wt"
+  origin="$dir/origin.git"
+  gate="$dir/gate"
+  write_task_meta "$dir" task-a
+  git init -q --bare "$origin"
+  git -C "$wt" remote add origin "file://$origin"
+  git -C "$wt" commit -q --allow-empty -m 'worker head'
+  git clone -q "$wt" "$gate"
+  git -C "$gate" remote set-url origin "file://$origin"
+  git -C "$gate" commit -q --allow-empty -m 'pipeline head on the forge'
+  head=$(git -C "$gate" rev-parse HEAD)
+  git -C "$gate" push -q origin "HEAD:refs/heads/fm/task"
+  ! git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null \
+    || fail "fixture: the worker copy already holds the forge head"
+
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/12 >/dev/null 2> "$dir/stderr" \
+    || fail "registration refused the fetchable forge head: $(cat "$dir/stderr")"
+  grep -qxF "pr_head=$head" "$state/task-a.meta" || fail "registration did not record the forge head"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" || fail "registration did not record the mergeable verdict"
+  git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null \
+    || fail "registration did not fetch the recorded PR head into the worker copy"
+  pass "registration fetches a recorded PR head object missing from the worker copy"
+}
+
 # A PR a task reported on a canonical ready line is recorded by the scan, so its
 # merge monitoring never waits on the supervisor running this command by hand.
 # A URL without the "PR " prefix is prose, a scout never delivers a PR, and a
@@ -3646,12 +3707,14 @@ test_gerrit_nm_ready_gate_requires_recovered_custody() {
   [ "$stamped" != "$fixed" ] || fail "the fixture's stamped head did not diverge from the pipeline head"
 
   # The done gate itself, as crew-state and the secondmate ledger call it.
+  write_task_meta "$dir" task-gate
+  printf 'pr=%s\n' "$url" >> "$state/task-gate.meta"
   set +e
   out=$(FM_TEST_GERRIT_REVISION=$squash FM_TEST_NM_PIPELINE_HEAD=$fixed \
     FM_TEST_GERRIT_AXI_LOG="$dir/gerrit-axi.log" PATH="$dir/fakebin:$BASE_PATH" \
     bash -c '. "$1/bin/fm-timeout-lib.sh"; . "$1/bin/fm-dod-lib.sh"
-      fm_dod_accept_ship_done ship no-mistakes "$2" "$3" "$4"' \
-    _ "$ROOT" "$dir/wt" "$dir/project" "$line" 2>&1)
+      fm_dod_accept_ship_done ship no-mistakes "$2" "$3" "$4" "$5" task-gate "$6"' \
+    _ "$ROOT" "$dir/wt" "$dir/project" "$line" "$state" "$state/task-gate.meta" 2>&1)
   rc=$?
   set -e
   [ "$rc" -eq 0 ] || fail "the done gate refused a recovered, published copy: $out"
@@ -5756,6 +5819,8 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
+test_scan_repairs_missing_or_unknown_mergeable_record
+test_registration_fetches_recorded_pr_head
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries

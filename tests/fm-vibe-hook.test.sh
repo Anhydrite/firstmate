@@ -408,6 +408,70 @@ test_stop_never_ends_another_sessions_delivery() {
   pass "fm-vibe-rewake: a close only stands down the delivery its own session owns"
 }
 
+# A lock-owner change during delivery is a stand-down, not a reason to stop the
+# successor session's classification cycle through the home-scoped watch stop.
+test_lock_change_during_delivery_leaves_successor_watch_alone() {
+  local home="$TMP_ROOT/lock-during-delivery" fakebin state pid rc
+  local new_lock_pid
+  rewaker_home "$home"
+  mkdir -p "$home/bin" "$home/fakebin"
+  for entry in "$ROOT/bin"/*; do
+    ln -s "$entry" "$home/bin/"
+  done
+  rm -f "$home/bin/fm-watch-arm.sh"
+  cat >"$home/bin/fm-watch-arm.sh" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = --stop ]; then
+  printf 'stop\n' >> "$home/watch-stop.log"
+fi
+exit 0
+SH
+  chmod +x "$home/bin/fm-watch-arm.sh"
+  sleep 120 &
+  new_lock_pid=$!
+  state="$home/fake-tmux"
+  mkdir -p "$state"
+  fakebin="$home/fakebin"
+  cat >"$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+state=${FAKE_TMUX_STATE:?}
+case "${1:-}" in
+  list-panes) printf '%s\n' "${FAKE_TMUX_PANE:-%7}" ;;
+  send-keys)
+    printf '%s\n' "${FM_NEW_LOCK_PID:?}" > "${FM_LOCK_FILE:?}"
+    : > "$state/busy"
+    ;;
+  capture-pane)
+    if [ -e "$state/busy" ]; then
+      printf '%s\n' '⠦  Running command… (1s Esc/Ctrl+C to interrupt)'
+    else
+      printf '> \n'
+    fi
+    ;;
+  display-message)
+    case "$*" in
+      *pane_tty*) printf '/dev/pts/9\n' ;;
+      *) printf 'bash\n' ;;
+    esac
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$fakebin/tmux"
+  write_channel "$home" session-l "%7" "$LOCK_PID"
+  FAKE_TMUX_STATE="$state" FAKE_TMUX_PANE="%7" PATH="$fakebin:$PATH" \
+    FM_NEW_LOCK_PID="$new_lock_pid" FM_LOCK_FILE="$home/state/.lock" \
+    FM_HOME="$home" FM_VIBE_REWAKE_POLL=1 FM_VIBE_REWAKE_SEND_TIMEOUT=5 \
+    "$home/bin/fm-vibe-rewake.sh" run session-l %7 "$LOCK_PID" >/dev/null 2>&1
+  rc=$?
+  assert_equals "0" "$rc" "the rewaker must exit cleanly after losing the session lock"
+  assert_absent "$home/watch-stop.log" \
+    "a lock-owner change during delivery must not stop the successor's watcher"
+  kill "$new_lock_pid" 2>/dev/null || true
+  kill "$LOCK_PID" 2>/dev/null || true
+  pass "fm-vibe-rewake: a lock change during delivery leaves the successor watch alone"
+}
+
 # --- classification ----------------------------------------------------------
 
 # A home with in-flight work, a live session lock, an idle composer, and NO
@@ -690,6 +754,7 @@ fm_test_run \
   test_rewaker_records_a_durable_wake_when_delivery_is_never_proved \
   test_stop_terminates_the_rewaker_and_clears_the_channel \
   test_stop_never_ends_another_sessions_delivery \
+  test_lock_change_during_delivery_leaves_successor_watch_alone \
   test_rewaker_stands_down_when_the_lock_owner_changes \
   test_rewaker_classifies_a_status_change_into_a_delivered_wake \
   test_session_close_stops_the_classification_cycle \

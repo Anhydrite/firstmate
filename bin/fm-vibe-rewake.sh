@@ -486,11 +486,11 @@ cmd_run() {
     if shape=$(delivery_due "$RUN_PANE"); then
       if deliver "$RUN_PANE" "$WAKE_TEXT" "$shape"; then
         log "run: delivered wake shape $shape pid=$$"
-        stop_watch_cycle own
+        [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] && stop_watch_cycle own
         exit 0
       fi
       record_delivery_failure "$DELIVER_LAST_RC" "$DELIVER_ATTEMPTS"
-      stop_watch_cycle own
+      [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] && stop_watch_cycle own
       exit 0
     fi
     watch_cycle_maintain || exit 0
@@ -502,7 +502,7 @@ cmd_run() {
       PANE_TICKS=0
       if ! fm_backend_tmux_target_exists "$RUN_PANE"; then
         log "run: pane $RUN_PANE is gone, standing down pid=$$"
-        stop_watch_cycle own
+        [ "$(lock_pid_now)" = "$RUN_LOCK_PID" ] && stop_watch_cycle own
         exit 0
       fi
     fi

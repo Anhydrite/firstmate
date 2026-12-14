@@ -979,17 +979,42 @@ fm_dod_forge_head_is_named_head() {  # <mode>
 # it. <worktree> is the copy whose branch head the recorded head must carry;
 # empty refuses a no-mistakes recorded head rather than trusting it.
 fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url> [<worktree>]
-  local state=$1 id=$2 meta=$3 mode=$4 url=$5 wt=${6:-}
+  local state=$1 id=$2 meta=$3 mode=$4 url=$5 wt=${6:-} provider=''
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
   [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] || return 1
-  if ( fm_pr_url_parse "$url" \
-    && { [ "$FM_PR_PROVIDER" = gerrit ] \
+  if fm_pr_url_parse "$url"; then
+    provider=$FM_PR_PROVIDER
+    if [ "$provider" = gerrit ] \
       || fm_pr_poll_merge_already_notified "$state" "$id" \
-        "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; } ); then
-    return 0
+        "$provider" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
+      return 0
+    fi
   fi
   fm_dod_forge_head_is_named_head "$mode" || return 1
+  [ "$provider" = github ] || return 1
   fm_dod_pr_carries_worker_head "$wt" "$meta" "$url" >/dev/null
+}
+
+# 0 when the worker copy holds <head>'s commit object, trying one bounded
+# refresh of the copy and project remotes when it is missing.
+fm_dod_ensure_pr_head_in_copy() {  # <worktree> <meta> <head>
+  local wt=$1 meta=$2 head=$3 project='' deadline=${FM_DOD_REFRESH_DEADLINE:-} wt_common project_common separate=''
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  fm_pr_head_valid "$head" || return 1
+  git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null && return 0
+  if [ -n "$meta" ] && [ -f "$meta" ]; then
+    project=$(fm_dod_meta_value "$meta" project) || project=
+  fi
+  if [ -n "$project" ] && [ -d "$project" ]; then
+    wt_common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || wt_common=
+    project_common=$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || project_common=
+    if [ -n "$project_common" ] && [ "$project_common" != "$wt_common" ]; then
+      separate=$project
+    fi
+  fi
+  FM_DOD_REFRESH_FAILED=
+  fm_dod_refresh_remote_refs "$wt" 30 "$deadline" "$separate"
+  git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null
 }
 
 # 0 when the task's recorded pull request still carries the worker copy's branch
@@ -1008,10 +1033,24 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url> [<worktree>]
 # unproven claim is not a completed one. 1 when refused; stdout then holds the
 # one-line reason.
 fm_dod_pr_carries_worker_head() {  # <worktree> <meta> <url>
-  local wt=$1 meta=$2 url=$3 head mergeable worker
+  local wt=$1 meta=$2 url=$3 head mergeable worker recorded mode provider=''
   [ -n "$meta" ] && [ -f "$meta" ] || { printf '%s\n' "the recorded pull request $url has no task record to check"; return 1; }
+  recorded=$(fm_dod_meta_value "$meta" pr) || recorded=
+  [ "$recorded" = "$url" ] \
+    || { printf '%s\n' "the done names $url but this task records ${recorded:-no pull request}, so its pull request identity cannot be verified"; return 1; }
+  if fm_pr_url_parse "$url"; then
+    provider=$FM_PR_PROVIDER
+  fi
+  mode=$(fm_dod_meta_value "$meta" mode) || mode=
+  case "$mode" in
+    no-mistakes|'') ;;
+    *) return 0 ;;
+  esac
   head=$(fm_dod_meta_value "$meta" pr_head) || head=
   mergeable=$(fm_dod_meta_value "$meta" pr_mergeable) || mergeable=
+  if [ "$provider" != github ] && [ -z "$head" ] && [ -z "$mergeable" ]; then
+    return 0
+  fi
   fm_pr_head_valid "$head" \
     || { printf '%s\n' "the recorded pull request $url carries no forge-reported head, so this branch head cannot be checked against it"; return 1; }
   if [ -z "$wt" ] || [ ! -d "$wt" ] || ! git -C "$wt" rev-parse --git-dir >/dev/null 2>&1; then
@@ -1020,8 +1059,8 @@ fm_dod_pr_carries_worker_head() {  # <worktree> <meta> <url>
   fi
   worker=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) \
     || { printf '%s\n' "the branch head could not be resolved"; return 1; }
-  if ! git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null; then
-    printf '%s\n' "the pull request head $head is not in this copy, so it cannot be shown to carry the branch head $worker; fetch it and report again"
+  if ! fm_dod_ensure_pr_head_in_copy "$wt" "$meta" "$head"; then
+    printf '%s\n' "the pull request head $head is not in this copy${FM_DOD_REFRESH_FAILED:+ after the bounded refresh failed for remote: $FM_DOD_REFRESH_FAILED}, so it cannot be shown to carry the branch head $worker"
     return 1
   fi
   if ! git -C "$wt" merge-base --is-ancestor "$worker" "$head" 2>/dev/null; then
@@ -1222,8 +1261,8 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # output. <state> <id> <meta> supply pr=,
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
-fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
+fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked]] [registering]
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} lock_mode=${9:-} registering=${10:-} url sha gerrit recorded strict_head captured=''
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
@@ -1237,20 +1276,43 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     fm_dod_accept_external_review_done "$wt" "$project" "$line" "$meta"
     return
   fi
-  if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") \
-    && [ -n "$meta" ] && [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] \
-    && fm_dod_forge_head_is_named_head "$mode" \
-    && [ -n "$(fm_dod_meta_value "$meta" pr_head)" ]; then
-    # The done names this task's recorded PR: the gate is that PR, so a refused
-    # claim says why instead of falling back to a reachability test that a
-    # branch pushed anywhere would satisfy.
-    fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url" "$wt" && return 0
-    fm_dod_pr_carries_worker_head "$wt" "$meta" "$url"
-    return 1
-  fi
-  if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") \
-    && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url"; then
-    return 0
+  url=
+  if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")"); then
+    if ! fm_pr_url_parse "$url" || [ "$FM_PR_PROVIDER" != gerrit ]; then
+      if fm_dod_note_reports_published_change "$(status_line_note "$line")"; then
+        printf '%s\n' "the published-for-review report does not name a Gerrit change in the canonical https://<host>/c/<project>/+/<number> form"
+        return 1
+      fi
+    fi
+    if [ "$registering" != 1 ]; then
+      case "$mode" in
+        no-mistakes|'')
+          recorded=
+          [ -z "$meta" ] || [ ! -f "$meta" ] || recorded=$(fm_dod_meta_value "$meta" pr)
+          if [ -z "$meta" ] || [ ! -f "$meta" ] || [ "$recorded" != "$url" ]; then
+            printf '%s\n' "the done names $url but this task records ${recorded:-no pull request}, so a done must name the task's recorded pull request"
+            return 1
+          fi
+          strict_head=0
+          [ -z "$(fm_dod_meta_value "$meta" pr_head)" ] || strict_head=1
+          [ -z "$(fm_dod_meta_value "$meta" pr_mergeable)" ] || strict_head=1
+          if fm_pr_url_parse "$url"; then
+            [ "$FM_PR_PROVIDER" != github ] || strict_head=1
+            if [ "$strict_head" = 1 ] && fm_pr_poll_merge_already_notified "$state" "$id" \
+              "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
+              return 0
+            fi
+          fi
+          if [ "$strict_head" = 1 ]; then
+            fm_dod_pr_carries_worker_head "$wt" "$meta" "$url"
+            return $?
+          fi
+          ;;
+      esac
+    fi
+    if fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url" "$wt"; then
+      return 0
+    fi
   fi
   if [ -z "$wt" ] || [ ! -d "$wt" ]; then
     printf '%s\n' "named head cannot be verified: worktree missing"
@@ -1284,7 +1346,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
   if fm_dod_named_head_reachable_outside_worktree "$wt" "$project" "$mode" "$sha"; then
     if [ "$mode" = local-only ] && [ -n "$meta" ]; then
       if [ -z "$state" ] || [ -z "$id" ] \
-        || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "${9:-}"; then
+        || ! fm_dod_pin_local_done_head "$state" "$id" "$meta" "$sha" "$captured" "$lock_mode"; then
         printf '%s\n' "local-only done head could not be recorded or differs from the recorded head; revised work requires a new task/approval record"
         return 1
       fi
