@@ -45,23 +45,27 @@
 # bin/fm-pr-check.sh (PR registration), and bin/fm-inactive-reconcile.sh
 # (secondmate ledger-first publish of a child done). A ship `done:` is not
 # accepted while the named head exists only in the worker's disposable copy.
-# Only PR registration, including the merge-time re-record bin/fm-pr-merge.sh
-# makes through it, refreshes remote-tracking refs before it refuses
-# (fm_dod_named_head_reachable_outside_worktree); the other callers read the
-# refs as that refresh left them.
+# The named-head reachability path refreshes remote-tracking refs only when PR
+# registration, including the merge-time re-record bin/fm-pr-merge.sh makes
+# through it, sets FM_DOD_REFRESH_REMOTES=1 (fm_dod_named_head_reachable_outside_worktree).
+# The recorded-PR head path (fm_dod_pr_carries_worker_head) instead makes one
+# bounded refresh of the copy and project remotes when the recorded head object
+# is absent from the copy, bounded by the caller's remaining budget through
+# FM_DOD_REFRESH_DEADLINE (default 5 seconds), so the crew-state read and the
+# inactive-reconcile scan keep their own bounds.
 # The check tests that head, not whether some branch moved. In no-mistakes
 # mode the pre-validation `done: {summary}` is the pipeline handoff and is
 # not gated; only the later CI-ready `done: PR <url> checks green` is, or on a
 # Gerrit project the later `done: PR <change url> published for review`. The
 # named head is the worker copy's HEAD, except that a done naming the task's
-# recorded pr= passes when the forge holds that head: a forge-reported
-# pr_head= in no-mistakes mode, or a recorded merge
-# (state/<id>.pr-poll-merge-notified). A forge-reported pr_head= is not a
-# blanket waiver: fm_dod_pr_carries_worker_head requires that head to carry the
-# worker copy's branch head (never to sit behind it) and the recorded
-# pr_mergeable= for that same head to read MERGEABLE, because a completed
-# validation run was once published as done while the pull request head was
-# behind the branch and decided fixes were missing from it.
+# recorded pr= passes when the forge holds that head: on GitHub in no-mistakes
+# mode the forge-reported pr_head= must satisfy fm_dod_pr_carries_worker_head,
+# which requires that head to carry the worker copy's branch head (never to sit
+# behind it) and the recorded pr_mergeable= for that same head to read
+# MERGEABLE, because a completed validation run was once published as done while
+# the pull request head was behind the branch and decided fixes were missing
+# from it; on providers that record no forge head, a recorded merge
+# (state/<id>.pr-poll-merge-notified) remains the acceptance path.
 # A push to Gerrit's refs/for/ leaves no ref a fetch can see, so a done naming a Gerrit change skips the remote-tracking
 # reachability test entirely: it passes when that change is already the task's
 # recorded pr=, which bin/fm-pr-check.sh writes only after this gate accepted it
@@ -968,16 +972,16 @@ fm_dod_forge_head_is_named_head() {  # <mode>
   return 1
 }
 
-# 0 when <url> is the task's recorded pr= and the forge holds its head:
-# bin/fm-pr-check.sh recorded the forge's pr_head= for it in no-mistakes mode
-# and fm_dod_pr_carries_worker_head accepts that head against the worker copy's
-# branch head, or the merge poll recorded it merged
-# (<state>/<id>.pr-poll-merge-notified, bin/fm-pr-lib.sh). That head is stored
-# outside the worker copy even when this clone never fetched it or fleet sync
-# pruned its branch after a squash merge. A recorded Gerrit change needs
-# neither: its pr= is written only after the live published-tree check accepted
-# it. <worktree> is the copy whose branch head the recorded head must carry;
-# empty refuses a no-mistakes recorded head rather than trusting it.
+# 0 when <url> is the task's recorded pr= and the forge holds its head.
+# On GitHub in no-mistakes mode, fm_dod_pr_carries_worker_head must accept the
+# forge's recorded pr_head= against the worker copy's branch head and recorded
+# merge state. On any other provider a recorded Gerrit change is accepted by
+# its recorded pr= (written only after the live published-tree check accepted
+# it) and the merge poll's recorded merge (<state>/<id>.pr-poll-merge-notified,
+# bin/fm-pr-lib.sh) is required. That head is stored outside the worker copy
+# even when this clone never fetched it or fleet sync pruned its branch after a
+# squash merge. <worktree> is the copy whose branch head the recorded head must
+# carry; empty refuses a no-mistakes recorded head rather than trusting it.
 fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url> [<worktree>]
   local state=$1 id=$2 meta=$3 mode=$4 url=$5 wt=${6:-} provider=''
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
@@ -1029,10 +1033,11 @@ fm_dod_ensure_pr_head_in_copy() {  # <worktree> <meta> <head>
 # The branch head is the copy's HEAD, the commit the worker's decided fixes sit
 # on. The recorded head must CARRY it - equal, or a descendant the pipeline
 # pushed on top - so a pull request left behind the branch is refused instead of
-# reported done with those fixes missing. An unreadable copy, a head object this
-# clone never fetched, or a merge state other than MERGEABLE refuses too: an
-# unproven claim is not a completed one. 1 when refused; stdout then holds the
-# one-line reason.
+# reported done with those fixes missing. When the head object is absent the
+# check tries one bounded refresh of the copy and project remotes; an unreadable
+# copy, a head still absent after that refresh, or a merge state other than
+# MERGEABLE refuses too: an unproven claim is not a completed one. 1 when
+# refused; stdout then holds the one-line reason.
 fm_dod_pr_carries_worker_head() {  # <worktree> <meta> <url>
   local wt=$1 meta=$2 url=$3 head mergeable worker recorded mode provider=''
   [ -n "$meta" ] && [ -f "$meta" ] || { printf '%s\n' "the recorded pull request $url has no task record to check"; return 1; }

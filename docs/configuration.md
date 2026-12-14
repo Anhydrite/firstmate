@@ -1028,7 +1028,8 @@ The scan reads a ship task's PR only from a ready report: the task's newest crew
 Later `resolved:` and `captain-held:` lines are supervisor bookkeeping and do not withdraw a ready report.
 A later `paused:` line that names only that same PR declares the review wait and does not withdraw it either, while a `paused:` line naming no PR or another PR still does.
 Punctuation around a PR URL in the `paused:` line, such as a trailing comma or period or enclosing brackets or quotes, and a `#fragment` after it are ignored when the scan reads that URL.
-It records that PR through the ordinary registration path when the task has no `pr=`, or has that same `pr=` but no published merge poll.
+It records that PR through the ordinary registration path when the task has no `pr=`, has that same `pr=` but no published merge poll, or has that same `pr=` on GitHub with a missing or invalid recorded `pr_head=`, a recorded `pr_mergeable=` other than `MERGEABLE`, or a recorded head that no longer carries the worker copy's branch head.
+In that last case the sweep re-reads the head and merge state from the forge through the ordinary registration path instead of treating the stale record as complete, so a recorded head left behind the worker branch is repaired without a manual run.
 When the status log named the recorded `pr=` and the ready report names a different PR, that PR replaces the recorded one, so a lane that closes a PR and opens another moves its merge poll.
 The flag also covers the PR a secondmate home's parent-channel report carries for a child's ready report (`bin/fm-inactive-reconcile.sh`): with it present, that report applies the same ready-report spellings, accepts any recognized forge URL, and lets the same replacement override the recorded `pr=`, while with it absent a recorded `pr=` always stands and only a GitHub-shaped `PR <url>` or `PR <url> checks green` line fills in a missing one.
 It skips persistent secondmate and scout records, a `pr=` the status log never named because that is the supervisor's own choice, and a PR whose merge was already reported or whose poll was retired.
@@ -3873,7 +3874,7 @@ FM_CREW_STATE_NM_TIMEOUT=10   # seconds allowed per no-mistakes query inside fm-
 FM_TEARDOWN_NM_TIMEOUT=10    # seconds allowed per no-mistakes query or abort inside fm-teardown.sh
 FM_CREW_STATE_RUNS_LIMIT=200  # plain runs-ledger rows scanned for fallback attribution; does not change the CLI's AXI overview window (selection owner: bin/fm-nm-run-lib.sh)
 FM_TEARDOWN_NM_RUNS_LIMIT=200  # recent no-mistakes run rows scanned to prove an unresolved-head parked run belongs to teardown's task
-FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the parked-gate notice, the wedge timer's parked-gate wait evidence, and its opt-in validating-run deferral
+FM_CREW_STATE_BIN=bin/fm-crew-state.sh   # test override for the current-state reader used by watcher triage: the working/paused classification, the parked-gate notice, the wedge timer's parked-gate wait evidence, and its validating-run deferral (with config/wedge-defer-validating widening it past activity recency)
 FM_MAIL_USER=      # mail-plane IMAP/SMTP login, from .env or environment (docs/configuration.md "Mail plane")
 FM_MAIL_PASS=      # mail-plane IMAP/SMTP password
 FM_IMAP_HOST=      # mail-plane IMAP server hostname

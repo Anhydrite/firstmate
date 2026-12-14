@@ -2,6 +2,7 @@ Mode: Vibe turn-end-hook-owned background supervision.
 
 Vibe delivers no message into an open session by itself: `notification` and `session_end` hooks run in the background with their output ignored, and the installed receiver therefore only arms a background owner.
 The delivery channel is the session's own tmux pane, so this mode needs the machine-level hook region in `$HOME/.vibe/hooks.toml` and a session running in a tmux pane ([measured facts](../verification/vibe.md)).
+When the scrubbed hook environment carries no `TMUX_PANE`, arming resolves the one non-shell tmux pane whose current directory is this home and refuses an ambiguous or plain-shell pane instead of guessing; only when no candidate pane exists does it record a `vibe-rewake-channel` wake.
 This session's start installs or refreshes that region and its receiver automatically through `bin/fm-bootstrap.sh`, so no manual step is required; `bin/fm-vibe-hook.sh install` performs the same repair by hand, and `bin/fm-vibe-hook.sh ensure --check` reports without writing.
 
 Hook mode leaves supervision to one detached rewaker, armed at every turn end.
@@ -25,7 +26,7 @@ What remains this session's job:
    A delivery that cannot be proved is retried with bounded backoff, and its loss is recorded as a durable `vibe-rewake-delivery` check wake that the next drain surfaces.
 7. Run `bin/fm-vibe-rewake.sh status` when supervision looks stopped: it reports the recorded session, pane, lock owner, delivered shape, rewaker liveness, classification-cycle liveness, and pending wake count.
    The rewaker stands down on its own when the lock owner changes or dies, away mode starts, the channel moves to another session or pane, or the pane disappears.
-   A `check: vibe-rewake-watch` wake means its classification cycle kept dying, and the next turn end retries it.
-   A `vibe-rewake-channel` check wake means this session's hook environment carries no tmux pane, so delivery is impossible; fall back to the bounded foreground wait over `bin/fm-watch.sh` and report that the hook cannot reach this pane.
+   A `check: vibe-rewake-watch` wake means its classification cycle kept dying after its bounded retries; the rewaker attempts to deliver that queued wake before standing down, and the next turn end retries the cycle.
+   A `vibe-rewake-channel` check wake means neither the hook environment nor the home directory resolves one tmux pane for this session, so delivery is impossible; fall back to the bounded foreground wait over `bin/fm-watch.sh` and report that the hook cannot reach this pane.
    Outside such a recorded failure, a missing rewaker is repaired by ending the turn, never by arming another mechanism by hand.
 8. `bin/fm-lock.sh` identifies this session from the vibe process tree (`vibe-rs` / `vibe-app-server`). If the session lock cannot be acquired and verified, report its exact diagnostic and remain read-only rather than repairing supervision from here.

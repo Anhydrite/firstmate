@@ -370,8 +370,7 @@ lock. A stale region (after an update that changes the registered hooks) or a
 stale receiver is refreshed instead, and the captain's own hooks outside the
 marked region stay byte-identical.
 
-`bin/fm-vibe-rewake.sh status` reports the same channel, liveness, and queue shape
-that these captures show, and `tests/fm-vibe-hook.test.sh` pins the installer
+`bin/fm-vibe-rewake.sh status` reports the same channel, delivery-rewaker and classification-cycle liveness, and queue shape that these captures show, and `tests/fm-vibe-hook.test.sh` pins the installer
 region, `ensure`'s install/refresh/silent/refused outcomes, the session-start
 diagnostic and repair, the receiver's silence and home scoping, one delivery per
 queue shape, the durable `vibe-rewake-delivery` wake on an unproved delivery, and
@@ -442,3 +441,4 @@ Each idle second before the append produced no wake, so an in-progress status li
 `delivered=1:2` in the channel after the delivery is the single-delivery record: a second pass over the same queued rows never types a second doorbell, and the session end clears the channel, the rewaker pidfile, and the classification cycle's pidfile, leaving no process behind.
 
 `tests/fm-vibe-hook.test.sh` pins the loop without a real Vibe session: `fm-vibe-rewake: a worker's done: line typed while the session is idle is classified and delivered` (a primed status file stays quiet, one appended `done:` line is classified into the queue and typed exactly once) and `fm-vibe-rewake: a session close leaves no supervision cycle behind` (the watcher the rewaker started is gone after the close).
+It also pins the durable `vibe-rewake-watch` wake on bounded watcher failures, its delivery before the rewaker stands down, the restart start-failure path, and that a lock change during delivery leaves a successor watch alone; `tests/fm-vibe-rewake.test.sh` pins the home-directory pane resolution, plain-shell rejection, ambiguity refusal, explicit-`TMUX_PANE` precedence, and whitespace-safe home paths.

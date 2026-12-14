@@ -29,10 +29,18 @@
 # actionable row ends on the row the loop then delivers; a cycle that closes
 # without a wake is restarted at once; a cycle that fails is retried
 # FM_VIBE_REWAKE_WATCH_MAX_FAILS times (default 3) with linear backoff before a
-# durable `check vibe-rewake-watch` wake records the failure, and the next turn
-# end retries. Every actionable watcher close - a signal, stale, check, or
-# heartbeat wake - enqueues its own durable row first, so the queue shape stays
-# the single delivery record and no wake is delivered twice.
+# durable `check vibe-rewake-watch` wake records the failure; the same run then
+# tries to deliver that queued wake before standing down, and the next turn end
+# retries. A restart that cannot stage its output goes through the same
+# accounted failure path. Every actionable watcher close - a signal, stale,
+# check, or heartbeat wake - enqueues its own durable row first, so the queue
+# shape stays the single delivery record and no wake is delivered twice.
+#
+# When Vibe's scrubbed hook environment has no TMUX_PANE, arm resolves the
+# delivery channel from the home directory: the one tmux pane whose current
+# directory is this home and whose command is not a shell. An ambiguous home
+# pane or a plain shell pane is refused, never chosen by guesswork, and only a
+# home with no candidate pane queues the durable `check vibe-rewake-channel`.
 #
 # The cycle is bounded by this process's own lifetime, which is bounded by the
 # session: the rewaker is stopped on delivery, on stand-down, and by the

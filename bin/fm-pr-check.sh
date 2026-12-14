@@ -8,15 +8,19 @@
 # one wake per head/pipeline transition naming the failed jobs, the forge's
 # failure reasons, and the pipeline or check URL, so the worker can be steered
 # to fix it; the merged wake itself is unchanged.
-# Refuses when bin/fm-dod-lib.sh will not accept the named head as reachable
-# outside the worker's disposable copy; in no-mistakes mode a forge-reported
-# head is that named head and is already stored on the forge. Registration is
-# the gate caller that refreshes the copy's remote-tracking refs before it
-# refuses (FM_DOD_REFRESH_REMOTES), because a no-mistakes pipeline pushes from
-# its own gate clone and nothing else fetches that push into the copy; the
-# fetch also leaves the refs that the gate's other callers read. The
-# merge-time re-record (FM_PR_CHECK_MERGE=1) refreshes the same way, while
-# bin/fm-pr-merge.sh holds that one task's control lock.
+# When the worker copy is present, refuses if it cannot prove a no-mistakes
+# forge-reported head exists locally after one bounded refresh of the copy and
+# project remotes, so the recorded head cannot be left unverifiable at
+# registration and block every later done. Whenever no such forge head is
+# available it asks bin/fm-dod-lib.sh's ready gate instead, which refuses a
+# named head that is reachable only inside the worker's disposable copy.
+# Registration is also the
+# gate caller that refreshes the copy's remote-tracking refs before it refuses
+# (FM_DOD_REFRESH_REMOTES), because a no-mistakes pipeline pushes from its own
+# gate clone and nothing else fetches that push into the copy; the fetch also
+# leaves the refs that the gate's other callers read. The merge-time re-record
+# (FM_PR_CHECK_MERGE=1) refreshes the same way, while bin/fm-pr-merge.sh holds
+# that one task's control lock.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
 # own registration, so a later repository update does not invalidate it; task and
 # PR data live only in a private sidecar and are never interpolated into shell
@@ -51,10 +55,13 @@
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
-# published poll, or has a pr= that its status log named and the reported PR now
-# replaces; a pr= the log never named is the supervisor's own choice and stays,
-# and a merged or retired pr= is never replaced. Each candidate is recorded
-# through the ordinary path above, so every refusal still applies. A refusal
+# published poll, has the reported pr= on GitHub with a recorded head or merge
+# state that is missing, conflicting, non-MERGEABLE, or no longer carries the
+# worker copy's branch head, or has a pr= that its status log named and the
+# reported PR now replaces; a pr= the log never named is the supervisor's own
+# choice and stays, and a merged or retired pr= is never replaced. Each
+# candidate is recorded through the ordinary path above, so every refusal still
+# applies and a stale head record is re-read from the forge. A refusal
 # queues a check wake and prints one line naming the task, the URL, and the
 # reason, once per task and URL (state/<task>.pr-register-refused), and the scan
 # retries silently on later sweeps, so a draft later marked ready is recorded

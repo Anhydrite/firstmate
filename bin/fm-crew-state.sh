@@ -11,7 +11,9 @@
 # no-mistakes run-step attributed under bin/fm-nm-run-lib.sh's contract, else
 # the pane busy-signature) and reconciles the possibly-stale log against it.
 # A ship `done:` is current-state done only when bin/fm-dod-lib.sh accepts the
-# named head as reachable outside the worker's disposable copy; otherwise blocked.
+# named head as reachable outside the worker's disposable copy and, when it
+# names the task's recorded PR, its recorded forge head carries the branch head
+# with a conflict-free recorded merge state; otherwise blocked.
 #
 # The determinism lives entirely here - run-step / pane / log reads, fixed
 # mapping logic, and terminal passed-run PR detail from bounded evidence only,
@@ -357,9 +359,10 @@ fi
 # A ship `done:` is not current-state done while bin/fm-dod-lib.sh refuses the
 # named-head reachability gate: that claim is blocked so a disposable copy is
 # not treated as finished-and-safe.
-# This read never refreshes remote-tracking refs: a fetch bounded at 30 seconds
-# per remote does not fit a caller's per-task bound (bin/fm-fleet-snapshot.sh
-# defaults to 10 seconds) and would repeat on every read. bin/fm-pr-check.sh,
+# A recorded PR head object missing from the copy gets one bounded refresh of
+# the copy and project remotes, capped at a 2-second deadline
+# (FM_DOD_REFRESH_DEADLINE) so this read stays inside its callers' per-task
+# bounds (bin/fm-fleet-snapshot.sh defaults to 10 seconds). bin/fm-pr-check.sh,
 # which runs when a ready report is registered, and on each watcher sweep when
 # config/pr-register-scan is on, refreshes the same copy before it refuses, so
 # a read after it sees the fetched head.

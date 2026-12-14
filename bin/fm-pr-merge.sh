@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Merge a task's PR or MR after recording pr= and any available pr_head= through
-# bin/fm-pr-check.sh, so teardown can verify landed work after squash merges.
+# Merge a task's PR or MR after recording pr=, any available pr_head=, and its
+# pr_mergeable= verdict through bin/fm-pr-check.sh, so teardown can verify
+# landed work after squash merges and a done can judge the recorded head.
 # The full canonical URL is parsed by bin/fm-pr-lib.sh. A GitHub pull request is
 # addressed through gh by the derived owner and repository on the derived host,
 # exported as GH_HOST for the whole run, which is github.com or a GitHub
@@ -735,7 +736,8 @@ if [ "$PROVIDER" = forgejo ]; then
 fi
 
 # The recorded head is read before bin/fm-pr-check.sh rewrites the metadata,
-# because that script re-records pr= and drops a pr_head= it cannot resolve.
+# because that script re-records pr=, pr_head=, and pr_mergeable= and drops the
+# recorded head and verdict it cannot re-resolve.
 RECORDED_HEAD=
 if [ "$PROVIDER" = gitlab ] || [ "$PROVIDER" = forgejo ]; then
   RECORDED_HEAD=$(grep '^pr_head=' "$META" | tail -1 | cut -d= -f2- || true)

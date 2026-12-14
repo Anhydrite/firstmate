@@ -404,13 +404,18 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
 # A lane relaunched after its PR was recorded keeps that PR as its record's
 # tail, so the armed merge poll still validates against it.
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
-  local dir out rc url=https://github.com/example/repo/pull/7 check
+  local dir out rc url=https://github.com/example/repo/pull/7 check head
   dir=$(new_case keeps-pr rl44)
   add_ship_task "$dir" rl44 claude
-  cat > "$dir/fakebin/gh" <<'SH'
+  # Registration records the forge's head and mergeable verdict for it and
+  # proves the object exists in the worker copy, so the fixture's forge reports
+  # the copy's actual HEAD with a conflict-free verdict.
+  head=$(git -C "$dir/wt" rev-parse HEAD)
+  cat > "$dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
-case "$*" in
-  *headRefOid*) printf '%s\n' 0123456789abcdef0123456789abcdef01234567 ;;
+case "\$*" in
+  *headRefOid,mergeable*) printf '%s\n' "$head MERGEABLE" ;;
+  *headRefOid*) printf '%s\n' "$head" ;;
   *isDraft*) printf '%s\n' '{"isDraft":false}' ;;
   *state*) printf '%s\n' MERGED ;;
   *) exit 2 ;;
