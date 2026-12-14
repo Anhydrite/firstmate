@@ -314,6 +314,36 @@ test_sweep_parked_authority_gate_outranks_a_declared_wait() {
   pass "sweep: a parked ask-user gate outranks a declared wait and names its key"
 }
 
+# A live session whose pane no longer matches its declarations: the
+# occupation sensor reads whether a turn is really running on that session, so
+# a turn in flight is progress, a live session with no turn and open work
+# surfaces by name, and finished work never produces an occupancy line.
+write_busy_state() {  # <home> <id> <busy|idle>
+  printf 'g1\n' > "$1/state/$2.busy-gen"
+  printf 'v1 gen=g1 seq=1 state=%s source=claude-hook event=prompt ts=%s\n' "$3" "$OLD" \
+    > "$1/state/$2.busy-state"
+}
+
+test_sweep_occupation_sensor_reads_the_session_not_its_declarations() {
+  local home out
+  home=$(make_home pred-occupancy)
+  add_inflight "$home" inturn %60 "working [at=$OLD]: supposedly running" harness=claude
+  add_inflight "$home" noturn %61 "working [at=$OLD]: supposedly running" harness=claude
+  add_inflight "$home" finished %62 "done [at=$OLD]: ready to land" harness=claude yolo=on
+  write_busy_state "$home" inturn busy
+  write_busy_state "$home" noturn idle
+  write_busy_state "$home" finished idle
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%60 %61 %62" \
+    "FM_FAKE_CREW_STATE_finished=state: done · source: run-step · checks green") || fail "sweep failed: $out"
+  assert_equals "progressing turn-running" "$(row_of "$out" inturn)" \
+    "a session with a turn actually running must stay silent"
+  assert_equals "orphan idle-no-turn" "$(row_of "$out" noturn)" \
+    "a live session with no turn and open work must surface by name though its declaration says working"
+  assert_equals "orphan ready-to-land" "$(row_of "$out" finished)" \
+    "finished work keeps its landing reason and never an occupancy line"
+  pass "sweep: the occupation sensor names a live session with no turn, and finished or running work stays silent"
+}
+
 test_sweep_queued_and_out_of_scope_rows() {
   local home out
   home=$(make_home pred-queued)
@@ -583,6 +613,7 @@ fm_test_run \
   test_sweep_unanswered_or_stopped_work_is_an_orphan \
   test_sweep_unreadable_endpoint_is_not_a_dead_worker \
   test_sweep_parked_authority_gate_outranks_a_declared_wait \
+  test_sweep_occupation_sensor_reads_the_session_not_its_declarations \
   test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \

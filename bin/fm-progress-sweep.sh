@@ -19,6 +19,8 @@
 #     blocked outranks any later unrelated event);
 #   - the backend's agent-state probe (fm_backend_agent_state), since a pane
 #     that still exists can hold a worker that exited to its shell;
+#   - the semantic busy-state classification (fm_busy_classify_meta), whose
+#     verdict is the occupation sensor's proof that a turn is really running;
 #   - captain holds, which are backlog holds of kind captain;
 #   - the project-capacity declaration (bin/fm-project-capacity-lib.sh), the
 #     away-posture spend cap (bin/fm-afk-contract.sh), and, only when
@@ -48,9 +50,17 @@
 #                   the backend cannot answer the recorded endpoint's read
 #                   (such as a failed tmux window inventory), so the next
 #                   sweep looks again rather than calling the worker dead
-#   idle-watched    a live, idle worker whose current declaration is not
-#                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
+#   turn-running    the occupation sensor: the backend's semantic busy-state
+#                   probe reports a turn actually executing on that session
+#   idle-watched    the occupation sensor could not tell whether a turn runs
+#                   (an unknown busy verdict for this harness), so the next
+#                   sweep looks again rather than calling the worker idle
 # Orphan reasons for an In-flight row, past every typed reason above:
+#   idle-no-turn    the occupation sensor: a live session whose busy-state
+#                   verdict is a PROVEN idle (no turn running) while its work is
+#                   still open. This is the safety net that keeps holding when
+#                   every declaration is stale or wrong - it reads the session
+#                   itself, never a status line
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
 #                   (worker-dead-after-done when its current declaration is
@@ -131,6 +141,8 @@ done
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh
+. "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
@@ -342,6 +354,15 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   esac
   case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
     dead|missing) emit orphan "$id" worker-dead; continue ;;
+  esac
+  # The occupation sensor, the last resort: it trusts no declaration, only the
+  # session itself. A live session is progressing while a turn is really
+  # running; a proven idle with its work still open is an orphan naming the
+  # item. An unknown verdict proves nothing about the turn, so it is not idle.
+  verdict=$(fm_busy_classify_meta "$meta" "$id" "$STATE")
+  case "${verdict%% *}" in
+    busy) emit progressing "$id" turn-running; continue ;;
+    idle) emit orphan "$id" idle-no-turn; continue ;;
   esac
   emit progressing "$id" idle-watched
 done < <(printf '%s\n' "$inflight_out" | listing_rows tasks 3)
