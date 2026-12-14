@@ -228,7 +228,8 @@ parked_authority_gate_key() {  # <id> <state-line> -> key on stdout
 #
 # Prints `busy|idle|unknown` and, after a space, the evidence or the refusal
 # that produced it, so a refusal is NAMED rather than silently read as rest:
-#   busy    turn-signature | backend-native
+#   busy    turn-signature | backend-native (only the exact native `busy`;
+#           a native `idle` is narrower than turn state and never rest proof)
 #   idle    composer-empty
 #   unknown no-endpoint | endpoint-absent | agent-dead | agent-missing |
 #           agent-unreadable | agent-unverified | harness-undeclared |
@@ -262,11 +263,11 @@ occupation_verdict() {  # <backend> <target> <harness> <expected-label>
   esac
   native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
   case "$native" in
-    busy|idle) printf '%s backend-native\n' "$native"; return 0 ;;
+    busy) printf 'busy backend-native\n'; return 0 ;;
   esac
   fm_busy_turn_regex "$harness" >/dev/null 2>&1 \
     || { printf 'unknown harness-undeclared\n'; return 0; }
-  tail40=$(fm_backend_capture "$backend" "$target" 40 "$label" 2>/dev/null) \
+  tail40=$(fm_backend_rendered_capture "$backend" "$target" 40 "$label" 2>/dev/null) \
     || { printf 'unknown capture-failed\n'; return 0; }
   if printf '%s\n' "$tail40" | grep -v '^[[:space:]]*$' | tail -12 \
     | fm_busy_lines_match "$harness"; then
