@@ -207,10 +207,10 @@ crew_state_verb() {  # <id> [state-line]
 # (the same helper the watcher uses); this only formats its verdict as the key
 # the worker brief mandates, so the two cannot diverge.
 parked_authority_gate_key() {  # <id> <state-line> -> key on stdout
-  local out run step checksum
+  local out run step
   out=$(crew_parked_human_gate "$1" "${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-20}" "$2" 2>/dev/null) \
     || return 1
-  IFS=$'\t' read -r run step checksum <<EOF
+  IFS=$'\t' read -r run step _ <<EOF
 $out
 EOF
   [ -n "$run" ] && [ -n "$step" ] || return 1
@@ -378,52 +378,38 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   fi
   wait_line=$(status_declared_wait_line "$STATE/$id.status")
   if status_is_captain_held "$wait_line"; then emit progressing "$id" captain-held; continue; fi
+  wait_valid=0
   if status_is_paused "$wait_line"; then
-    # A gate owed a human outranks a wait the worker declared itself: a worker
-    # that wrote `paused:` while its pipeline sat on ask-user findings was
-    # counted as progressing and never surfaced. The gate is the reason.
-    state_line=$(crew_state_line "$id")
-    if gate_key=$(parked_authority_gate_key "$id" "$state_line"); then
-      emit orphan "$id" "stopped-awaiting-authority:$gate_key"
-      continue
-    fi
-    # A wait whose deadline is still ahead is a valid typed reason and the
-    # sensor stays silent. A wait whose deadline has passed, and an undated
-    # wait older than the shared undated-pause bound, are left to the session
-    # itself.
+    # A wait whose deadline is still ahead, or an undated wait younger than
+    # the shared undated-pause bound, is a valid typed reason; an expired or
+    # aged one has lost its value and falls through to the shared checks.
     if wait_until=$(status_paused_until "$wait_line" 2>/dev/null); then
       now_epoch=$(date +%s)
-      if [ "$wait_until" -gt "$now_epoch" ]; then
-        emit progressing "$id" paused
-        continue
-      fi
-      occupation_decide "$id" "$meta"
-      continue
+      [ "$wait_until" -gt "$now_epoch" ] && wait_valid=1
+    else
+      undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
+      case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
+      now_epoch=$(date +%s)
+      [ "$(status_pause_age "$wait_line" "$(fm_path_age "$STATE/$id.status")" "$now_epoch")" \
+        -le "$undated_max" ] && wait_valid=1
     fi
-    undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
-    case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
-    now_epoch=$(date +%s)
-    if [ "$(status_pause_age "$wait_line" "$(fm_path_age "$STATE/$id.status")" "$now_epoch")" \
-      -gt "$undated_max" ]; then
-      occupation_decide "$id" "$meta"
-      continue
-    fi
-    emit progressing "$id" paused
-    continue
   fi
   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
-  if [ ! -f "$meta" ]; then emit orphan "$id" no-task-record; continue; fi
+  if [ ! -f "$meta" ]; then
+    if [ "$wait_valid" -eq 1 ]; then emit progressing "$id" paused; continue; fi
+    emit orphan "$id" no-task-record; continue
+  fi
   state_line=$(crew_state_line "$id")
   verb=$(crew_state_verb "$id" "$state_line")
-  case "$verb" in
-    working|paused)
-      occupation_decide "$id" "$meta"; continue ;;
-  esac
+  # A gate owed a human outranks a wait the worker declared itself: a worker
+  # that wrote `paused:` while its pipeline sat on ask-user findings was
+  # counted as progressing and never surfaced. The gate is the reason.
   if [ "$verb" = "parked" ] \
     && gate_key=$(parked_authority_gate_key "$id" "$state_line"); then
     emit orphan "$id" "stopped-awaiting-authority:$gate_key"
     continue
   fi
+  if [ "$wait_valid" -eq 1 ]; then emit progressing "$id" paused; continue; fi
   last=$(status_current_line "$STATE/$id.status" "$(fm_meta_get "$meta" kind)")
   if ! endpoint_alive "$meta"; then
     # A failed read is not a death: when the backend says the endpoint is
@@ -462,6 +448,10 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   esac
   case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
     dead|missing) emit orphan "$id" worker-dead; continue ;;
+  esac
+  case "$verb" in
+    working|paused)
+      occupation_decide "$id" "$meta"; continue ;;
   esac
   # The occupation sensor, the last resort: it trusts no declaration, only the
   # session itself. Every verdict, including a named refusal, is emitted so a

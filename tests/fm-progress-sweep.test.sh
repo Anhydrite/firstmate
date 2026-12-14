@@ -256,10 +256,10 @@ test_sweep_unreadable_endpoint_is_not_a_dead_worker() {
   age_anchors "$home" nowhere
   out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
   assert_equals "orphan worker-dead" "$(row_of "$out" nowhere)" "a task record that names no endpoint is a dead worker, not an unreadable one"
-  add_inflight "$home" pausedflaky fm:pausedflaky \
-    "paused [wait=job] [at=$OLD]: until 2020-01-01T00:00Z"
-  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
-  assert_equals "orphan occupancy-unknown-endpoint-unreadable" "$(row_of "$out" pausedflaky)" \
+  add_inflight "$home" pausedflaky fm:pausedflaky "working [at=$OLD]: reading"
+  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1 \
+    "FM_FAKE_CREW_STATE_pausedflaky=state: working · source: pane · busy") || fail "sweep failed: $out"
+  assert_equals "progressing endpoint-unreadable" "$(row_of "$out" pausedflaky)" \
     "a transient endpoint read failure on a sensor-decided row names endpoint-unreadable, not absence"
   pass "sweep: an unreadable endpoint is not reported as a dead worker"
 }
@@ -332,6 +332,7 @@ test_sweep_parked_authority_gate_outranks_a_declared_wait() {
   home=$(make_home pred-ask-user)
   add_inflight "$home" gated %50 "working [at=$OLD]: validating"
   printf '%s\n' "paused [wait=job] [at=$OLD]: no-mistakes drive call, until 12:10Z" >> "$home/state/gated.status"
+  age_anchors "$home" gated
   add_inflight "$home" waiting %51 "paused [at=$OLD]: upstream CI queued for runners"
   out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%50 %51" \
     "FM_FAKE_CREW_STATE_gated=state: parked · source: run-step · parked at review: 5 finding(s) · ask-user: authority decision · run: run-42 · ask-user findings checksum: abc123" \
@@ -449,6 +450,30 @@ test_sweep_occupation_sensor_decides_after_a_declared_wait_expires() {
   assert_equals "orphan idle-no-turn" "$(row_of "$out" pauseundated)" \
     "an undated wait older than the shared bound is decided by the sensor"
   pass "sweep: a future or young declared wait stays silent and an expired or aged one is decided by the sensor"
+}
+
+# An expired or aged paused declaration has lost its value and falls through to
+# the shared grace, finished, and liveness checks instead of short-circuiting
+# into the sensor.
+test_sweep_paused_wait_falls_through_shared_checks() {
+  local home out
+  home=$(make_home pred-paused-shared)
+  add_inflight "$home" answered %55 "paused [wait=job] [at=$OLD]: waiting"
+  mkdir -p "$home/state/answered.inbox/handled"
+  : > "$home/state/answered.inbox/handled/1.msg"
+  add_inflight "$home" finishedwait %56 "paused [wait=job] [at=$OLD]: waiting, until 2020-01-01T00:00Z" yolo=on
+  add_inflight "$home" deadwait %57 "paused [wait=job] [at=$OLD]: waiting, until 2020-01-01T00:00Z"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%55 %56" \
+    "FM_FAKE_CREW_STATE_answered=state: parked · source: run-step · parked at review: 5 finding(s) · ask-user: authority decision · run: run-42 · ask-user findings checksum: abc123" \
+    "FM_FAKE_CREW_STATE_finishedwait=state: done · source: run-step · checks green") \
+    || fail "sweep failed: $out"
+  assert_equals "progressing grace" "$(row_of "$out" answered)" \
+    "an answered parked gate stays inside the grace window instead of waking"
+  assert_equals "orphan ready-to-land" "$(row_of "$out" finishedwait)" \
+    "an expired paused wait with finished work keeps its landing reason, never idle-no-turn"
+  assert_equals "orphan worker-dead" "$(row_of "$out" deadwait)" \
+    "an expired paused wait with a gone endpoint stays worker-dead"
+  pass "sweep: an expired paused wait falls through the shared checks"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {
@@ -729,6 +754,7 @@ fm_test_run \
   test_sweep_parked_gate_surfaces_from_contract_declaration \
   test_sweep_occupation_sensor_reads_the_session_not_its_declarations \
   test_sweep_occupation_sensor_decides_after_a_declared_wait_expires \
+  test_sweep_paused_wait_falls_through_shared_checks \
   test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \
