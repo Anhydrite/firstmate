@@ -1,0 +1,22 @@
+1..20
+ok - fm-vibe-hook: install adds one marked region and leaves the captain's own hooks byte-identical
+ok - fm-vibe-hook: install is idempotent and remove excises only the Firstmate region
+ok - fm-vibe-hook: missing, malformed, symlinked, partially marked, and foreign configs are refused without a write
+ok - fm-vibe-hook: the installed receiver is silent, exits 0, and acts only for a Firstmate home
+ok - fm-vibe-hook: a repo worktree that is not a Firstmate home never arms delivery
+ok - fm-vibe-rewake: one queued wake is typed into an idle pane, proved by the turn it starts
+ok - fm-vibe-rewake: an unacknowledged wake is never redelivered for the same queue shape
+ok - fm-vibe-rewake: an unproved delivery keeps the wake durable and records its own check wake
+ok - fm-vibe-rewake: session close stands the detached rewaker down and clears its channel
+ok - fm-vibe-rewake: a close only stands down the delivery its own session owns
+ok - fm-vibe-rewake: a lock change during delivery leaves the successor watch alone
+ok - fm-vibe-rewake: the rewaker stands down as soon as the session lock names another owner
+ok - fm-vibe-rewake: a worker's done: line typed while the session is idle is classified and delivered
+ok - fm-vibe-rewake: a session close leaves no supervision cycle behind
+ok - fm-vibe-rewake: a watcher that starts then fails still reaches bounded retry and durable wake
+ok - fm-vibe-rewake: a watcher failure wake is delivered before the rewaker stands down
+ok - fm-vibe-rewake: a restart start failure records the durable watcher failure wake
+ok - fm-vibe-hook: ensure installs a missing region, refreshes a stale one, and stays silent when current
+ok - fm-vibe-hook: ensure creates hooks.toml only inside an existing Vibe home and never forces an unsafe one
+ok - fm-bootstrap: a Vibe session start repairs its supervision hook and reports what it cannot
+FM_TEST_COMPLETE

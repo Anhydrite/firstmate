@@ -1,0 +1,11 @@
+$ vibe --resume abc123def456 --thinking high -p hi
+Error: --thinking only applies to a new session
+exit=1
+
+$ vibe --resume abc123def456 -p hi
+Error: Session not found: abc123def456
+exit=1
+
+$ vibe --thinking high -p hi
+Error: Invalid API key (from env var MISTRAL_API_KEY). Please check your API key and try again.
+exit=1

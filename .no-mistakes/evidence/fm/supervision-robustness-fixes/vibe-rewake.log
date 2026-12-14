@@ -1,0 +1,6 @@
+ok - vibe rewake: an idle pane on the home directory becomes the delivery channel
+ok - vibe rewake: a plain shell on the home directory is never the session channel
+ok - vibe rewake: an ambiguous home pane set refuses and is reported
+ok - vibe rewake: a home path containing whitespace still resolves the channel
+ok - vibe rewake: every recognized plain shell on the home is never the session channel
+ok - vibe rewake: an explicit TMUX_PANE still resolves the channel

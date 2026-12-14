@@ -1,0 +1,33 @@
+$ FM_HOME=<lab> bin/fm-brief.sh brief-wait-demo firstmate --mode no-mistakes
+scaffolded: /tmp/fm-brief-evidence.I6o4pv/data/brief-wait-demo/brief.md (ship, mode=no-mistakes; replace {TASK} and {FIRSTMATE_SPEC})
+--- generated waiting contract lines ---
+44-   Use `paused: {why}` - distinct from `blocked:` - when deliberately waiting for work or an external condition expected to clear on its own.
+45-   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append `paused [wait=job] [at=<epoch>]: {job and completion condition}` to the status file.
+46:   Never write your own shell wait loop - no repeated `sleep` followed by a status or inbox re-read inside one turn.
+47-   A loop you keep alive holds one turn open for tens of minutes, so the next instruction goes unread and a ring is lost; five crews that waited that way reached turns of 41 and 43 minutes.
+48-   Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
+49-   Do not declare active implementation or reasoning as a wait.
+50-   Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
+51-   When you know when the wait clears, include `until <YYYY-MM-DDTHH:MMZ>` (UTC) for a recheck at that time; for your own background job or command with a timeout, that time is its start plus its timeout, rounded up to the minute.
+52-   Follow the resolution rule below when the wait clears, then resume the task.
+53-   Use `blocked:` when you are stuck and need help.
+54-   Wait the other way instead: start the job in the background, append exactly one `paused [wait=job] [at=<epoch>]: {job and completion condition}` line carrying its recheck time, and end your turn.
+55-
+56-5. If you hit the same obstacle twice, append `blocked [at=<epoch>]: {why}` and stop; firstmate will help.
+57-6. If a decision belongs above the implementation worker (product choices, destructive actions),
+58-   append `needs-decision [at=<epoch>]: {summary of options}` and stop. Firstmate will reply with the decision.
+
+$ FM_HOME=<lab> bin/fm-brief.sh brief-scout-demo firstmate --scout
+scaffolded: /tmp/fm-brief-evidence.I6o4pv/data/brief-scout-demo/brief.md (scout; replace {TASK} and {FIRSTMATE_SPEC})
+--- generated scout waiting contract lines ---
+35-   Use `paused: {why}` - distinct from `blocked:` - when deliberately waiting for work or an external condition expected to clear on its own.
+36-   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append `paused [wait=job] [at=<epoch>]: {job and completion condition}` to the status file.
+37:   Never write your own shell wait loop - no repeated `sleep` followed by a status or inbox re-read inside one turn.
+38-   A loop you keep alive holds one turn open for tens of minutes, so the next instruction goes unread and a ring is lost; five crews that waited that way reached turns of 41 and 43 minutes.
+39-   Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
+40-   Do not declare active implementation or reasoning as a wait.
+41-   Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
+42-   When you know when the wait clears, include `until <YYYY-MM-DDTHH:MMZ>` (UTC) for a recheck at that time; for your own background job or command with a timeout, that time is its start plus its timeout, rounded up to the minute.
+43-   Follow the resolution rule below when the wait clears, then resume the task.
+44-   Use `blocked:` when you are stuck and need help.
+45-   Wait the other way instead: start the job in the background, append exactly one `paused [wait=job] [at=<epoch>]: {job and completion condition}` line carrying its recheck time, and end your turn.
