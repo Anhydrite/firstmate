@@ -429,15 +429,18 @@ test_sweep_occupation_sensor_decides_after_a_declared_wait_expires() {
     "paused [wait=job] [at=$OLD]: drive call" harness=vibe
   add_inflight "$home" pauseundated fm:pauseundated \
     "paused [wait=job] [at=1000000000]: drive call" harness=vibe
-  out=$(run_sweep "$home" FM_FAKE_WINDOWS="pausefuture pausepast pausepastbusy pauseyoung pauseundated" \
+  add_inflight "$home" pausemalformed fm:pausemalformed \
+    "paused [wait=job] [at=1000000000]: drive call, until 12:10Z" harness=vibe
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS="pausefuture pausepast pausepastbusy pauseyoung pauseundated pausemalformed" \
     FM_FAKE_PANE_CMD_fm_pausefuture=vibe FM_FAKE_PANE_CMD_fm_pausepast=vibe \
     FM_FAKE_PANE_CMD_fm_pausepastbusy=vibe FM_FAKE_PANE_CMD_fm_pauseyoung=vibe \
-    FM_FAKE_PANE_CMD_fm_pauseundated=vibe \
+    FM_FAKE_PANE_CMD_fm_pauseundated=vibe FM_FAKE_PANE_CMD_fm_pausemalformed=vibe \
     "FM_FAKE_SCREEN_fm_pausefuture=> " \
     "FM_FAKE_SCREEN_fm_pausepast=> " \
     "FM_FAKE_SCREEN_fm_pausepastbusy=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
     "FM_FAKE_SCREEN_fm_pauseyoung=> " \
-    "FM_FAKE_SCREEN_fm_pauseundated=> ") \
+    "FM_FAKE_SCREEN_fm_pauseundated=> " \
+    "FM_FAKE_SCREEN_fm_pausemalformed=> ") \
     || fail "sweep failed: $out"
   assert_equals "progressing paused" "$(row_of "$out" pausefuture)" \
     "a declared wait whose deadline is still ahead stays a typed reason though the session is at rest"
@@ -449,6 +452,8 @@ test_sweep_occupation_sensor_decides_after_a_declared_wait_expires() {
     "a young undated wait stays a typed reason"
   assert_equals "orphan idle-no-turn" "$(row_of "$out" pauseundated)" \
     "an undated wait older than the shared bound is decided by the sensor"
+  assert_equals "progressing paused" "$(row_of "$out" pausemalformed)" \
+    "a wait carrying an unparseable until token is never treated as an undated stale wait"
   pass "sweep: a future or young declared wait stays silent and an expired or aged one is decided by the sensor"
 }
 

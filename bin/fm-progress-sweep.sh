@@ -387,11 +387,16 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
       now_epoch=$(date +%s)
       [ "$wait_until" -gt "$now_epoch" ] && wait_valid=1
     else
-      undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
-      case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
-      now_epoch=$(date +%s)
-      [ "$(status_pause_age "$wait_line" "$(fm_path_age "$STATE/$id.status")" "$now_epoch")" \
-        -le "$undated_max" ] && wait_valid=1
+      case "$wait_line" in
+        *[[:space:]][Uu][Nn][Tt][Ii][Ll]*) wait_valid=1 ;;
+        *)
+          undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
+          case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
+          now_epoch=$(date +%s)
+          [ "$(status_pause_age "$wait_line" "$(fm_path_age "$STATE/$id.status")" "$now_epoch")" \
+            -le "$undated_max" ] && wait_valid=1
+          ;;
+      esac
     fi
   fi
   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
@@ -448,10 +453,6 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   esac
   case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
     dead|missing) emit orphan "$id" worker-dead; continue ;;
-  esac
-  case "$verb" in
-    working|paused)
-      occupation_decide "$id" "$meta"; continue ;;
   esac
   # The occupation sensor, the last resort: it trusts no declaration, only the
   # session itself. Every verdict, including a named refusal, is emitted so a
