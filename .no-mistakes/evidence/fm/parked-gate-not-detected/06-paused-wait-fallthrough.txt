@@ -1,0 +1,9 @@
+=== scenario 6: expired paused wait falls through shared checks ===
+crew-state finishedwait: state: done · source: run-step · checks green: PR ready for review · run: run-88
+sweep --all output:
+progressing	answered	grace
+orphan	deadwait	worker-dead
+orphan	finishedwait	ready-to-land
+assert finishedwait == orphan ready-to-land
+assert deadwait == orphan worker-dead
+assert answered == progressing grace (fresh inbox answer, no duplicate wake)

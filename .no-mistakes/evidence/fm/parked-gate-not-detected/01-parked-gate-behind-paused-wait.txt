@@ -1,0 +1,9 @@
+=== scenario 1: parked ask-user gate behind paused wait ===
+crew-state read for gated:
+state: parked · source: run-step · parked at review: 2 finding(s) · ask-user: authority decision · ask-user findings checksum: 5218ded2b8e6399049c0d8dc7a69c95aeacede6c7279e2bc28cf9abad2c1928d · run: run-42
+sweep --all output:
+progressing	waiting	paused
+orphan	gated	stopped-awaiting-authority:nm-run-42-review
+files: real lab home, real tmux windows (vibe idle screen), real fm-crew-state.sh with lab no-mistakes emulator reporting a parked ask-user run
+assert gated == orphan stopped-awaiting-authority:nm-run-42-review
+assert waiting == progressing paused

@@ -1,0 +1,10 @@
+=== scenario 2: contract-declared parked gate ===
+crew-state contract:
+state: parked · source: run-step · parked at review: 2 finding(s) · ask-user: authority decision · ask-user findings checksum: 5218ded2b8e6399049c0d8dc7a69c95aeacede6c7279e2bc28cf9abad2c1928d · run: run-42
+crew-state crewmate:
+state: parked · source: run-step · parked at fix_review: 2 finding(s) · run: run-77
+sweep --all output:
+orphan	crewmate	terminal-needs-decision
+orphan	contract	stopped-awaiting-authority:nm-run-42-review
+assert contract == orphan stopped-awaiting-authority:nm-run-42-review
+assert crewmate == orphan terminal-needs-decision (no false authority key)

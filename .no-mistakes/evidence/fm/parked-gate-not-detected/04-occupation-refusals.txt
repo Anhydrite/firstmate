@@ -1,0 +1,10 @@
+=== scenario 4: occupation refusals never read as rest ===
+sweep --all output:
+orphan	undeclared	occupancy-unknown-harness-undeclared
+orphan	otherwin	worker-dead
+orphan	gone	worker-dead
+orphan	shellwin	worker-dead
+assert shellwin == orphan worker-dead (bare shell never a session at rest)
+assert gone == orphan worker-dead (absent endpoint never rest)
+assert otherwin == orphan worker-dead (window absent from this home session)
+assert undeclared == orphan occupancy-unknown-harness-undeclared (named refusal)

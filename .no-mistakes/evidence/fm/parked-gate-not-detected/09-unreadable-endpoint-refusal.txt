@@ -1,0 +1,5 @@
+=== scenario 9: unreadable endpoint read refuses by name ===
+tmux on sweep PATH: absent
+sweep --all output:
+progressing	unread	endpoint-unreadable
+assert unread == progressing endpoint-unreadable (never idle-no-turn/rest)

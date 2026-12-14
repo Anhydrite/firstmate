@@ -1,0 +1,15 @@
+=== scenario 3: occupation sensor on live tmux Vibe renderings ===
+tmux idle pane capture:
+Finished earlier step.
+>
+tmux busy pane capture:
+Working on task...
+⣾ Generating… (8s Esc/Ctrl+C to interrupt)
+crew-state fin: state: done · source: status-log · work finished
+sweep --all output:
+orphan	fin	ready-to-land
+orphan	idle	idle-no-turn
+progressing	busy	turn-running
+assert busy == progressing turn-running (silence)
+assert idle == orphan idle-no-turn (open work, no turn)
+assert fin == orphan ready-to-land (finished work stays landing reason)

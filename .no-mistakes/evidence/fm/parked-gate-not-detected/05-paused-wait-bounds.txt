@@ -1,0 +1,11 @@
+=== scenario 5: declared paused wait bounds and sensor takeover ===
+sweep --all output:
+progressing	expiredbusy	turn-running
+orphan	aged	idle-no-turn
+orphan	expired	idle-no-turn
+progressing	young	paused
+progressing	malformed	paused
+progressing	future	paused
+assert future/malformed/young == progressing paused
+assert expired/aged == orphan idle-no-turn (sensor decides)
+assert expiredbusy == progressing turn-running

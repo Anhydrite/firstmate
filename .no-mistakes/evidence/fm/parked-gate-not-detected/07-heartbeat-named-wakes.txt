@@ -1,0 +1,14 @@
+=== scenario 7: watcher heartbeat queues named progress-orphan wakes ===
+first progress_orphans_enqueue:
+RC=0
+REASON=check: progress-orphan hb-gated stopped-awaiting-authority:nm-run-42-review (+1 more)
+second progress_orphans_enqueue:
+RC=0
+REASON=check: progress-orphan hb-gated stopped-awaiting-authority:nm-run-42-review (+1 more)
+wake queue:
+1797264740	1	check	progress-orphan:hb-gated	check: progress-orphan hb-gated stopped-awaiting-authority:nm-run-42-review
+1797264741	2	check	progress-orphan:hb-idle	check: progress-orphan hb-idle idle-no-turn
+assert idle wake check: progress-orphan hb-idle idle-no-turn
+assert gate wake check: progress-orphan hb-gated stopped-awaiting-authority:nm-run-42-review
+assert busy turn emits no progress-orphan wake
+assert each wake queued exactly once after two heartbeats
