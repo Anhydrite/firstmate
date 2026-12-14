@@ -135,6 +135,12 @@
 # "blocked:": pause for a known wait expected to clear on its own, including
 # the worker's own background work, pipeline or long command; blocked when
 # firstmate must act. The first-sight alert remains; repeats use the long cadence.
+# The same block forbids a worker's own shell wait loop (a repeated sleep plus a
+# status or inbox re-read inside one turn) and requires the one status line with
+# its recheck time, the job in the background, and the turn ended: a looped wait
+# held turns of 41 and 43 minutes while the inbox went unread and its rings were
+# lost. bin/fm-classify-lib.sh owns the [wait=job] tag and the recheck semantics
+# that line carries.
 # Emission-time syntax and legacy unknown-time handling are owned by
 # bin/fm-classify-lib.sh; each scaffold renders the stamp as a literal <epoch>
 # placeholder the worker replaces with a numeric Unix time as it appends, so a
@@ -191,6 +197,8 @@ PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own.
    Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
+   Never write your own shell wait loop - no repeated \`sleep\` followed by a status or inbox re-read inside one turn.
+   A loop you keep alive holds one turn open for tens of minutes, so the next instruction goes unread and a ring is lost; five crews that waited that way reached turns of 41 and 43 minutes.
    Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
    Do not declare active implementation or reasoning as a wait.
    Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
@@ -225,6 +233,14 @@ else
 fi
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 case "$CONFIG" in /*) ;; *) CONFIG="$PWD/$CONFIG" ;; esac
+# The shape that replaces a loop in a home with no config/wait-no-turns: one
+# status line carrying the recheck time, the wait in the background, the turn
+# ended. A home that opted into config/wait-no-turns gets its own, later Waiting
+# section instead, which holds one bounded blocking command and declares the
+# paused line once; emitting both would hand the worker two answers.
+if [ ! -e "$CONFIG/wait-no-turns" ]; then
+  CREWMATE_PAUSE_INSTRUCTIONS+="   Wait the other way instead: start the job in the background, append exactly one \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` line carrying its recheck time, and end your turn."$'\n'
+fi
 KIND=ship
 HERDR_LAB=0
 NO_PROJECTS=0

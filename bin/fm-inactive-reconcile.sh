@@ -64,7 +64,12 @@
 # outcome record or wake the supervisor.
 # A terminal outcome is a CAPTAIN-FACING claim, so two rules bound what may be
 # built from that read, owned by terminal_outcome_corroborated and
-# terminal_outcome_pr below. A state the reader sourced from the STATUS LOG is
+# terminal_outcome_pr below, and a done carries a third: it is published only
+# when bin/fm-dod-lib.sh's fm_dod_pr_carries_worker_head accepts the recorded
+# pull request against the worker copy's branch head and the forge's recorded
+# merge state, so a run that finished while the pull request head sat behind the
+# branch, with decided fixes missing from it, is never read out as done.
+# A state the reader sourced from the STATUS LOG is
 # manufactured only when the crew's own last self-declared word (done, failed,
 # or the configured paused verb) does not contradict it; a state sourced from
 # the pipeline's own RUN STEP outranks that word outright, so the routine ship
@@ -683,6 +688,17 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeou
   [ "$?" -ne 3 ] || return 3
   terminal_outcome_corroborated "$state" "$last" "$state_line" || return 0
   pr=$(terminal_outcome_pr "$state_line" "$kind")
+  # A done is a captain-facing claim that the work is published and ready, so it
+  # is published only when the recorded pull request still carries the worker
+  # copy's branch head and the forge recorded that head conflict-free
+  # (bin/fm-dod-lib.sh's fm_dod_pr_carries_worker_head owns the rule). A run
+  # that finished while the pull request head was behind the branch, with decided
+  # fixes missing from it, is not that claim; the next scan re-reads it once the
+  # copy and the pull request agree.
+  if [ "$state" = "done" ] && [ -n "$pr" ] \
+    && ! fm_dod_pr_carries_worker_head "$(meta_field "$meta" worktree)" "$meta" "$pr" >/dev/null; then
+    return 0
+  fi
   incarnation=$(meta_incarnation "$meta")
   # The receipt identity binds structured fields only: a persistent child that
   # keeps appending routine prose after one terminal outcome must not mint a

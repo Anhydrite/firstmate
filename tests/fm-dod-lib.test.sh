@@ -428,27 +428,95 @@ test_merge_marker_binds_to_the_named_pr() {
   pass "the merged-PR short-circuit applies only to the recorded PR the done line names"
 }
 
-test_forge_recorded_head_is_accepted_without_local_object() {
-  local repo wt meta state forge_head
+# A forge-recorded head the pipeline pushed ON TOP of the worker branch carries
+# that branch head, so the done is accepted; a head that sits BEHIND it is not,
+# because the worker's decided fixes are then missing from the pull request.
+test_forge_recorded_head_ahead_of_the_copy_is_accepted() {
+  local repo wt meta state worker_head forge_head
   repo="$TMP_ROOT/forge-repo"
   wt="$TMP_ROOT/forge-wt"
   state="$TMP_ROOT/forge-state"
   mkdir -p "$state"
   fm_git_worktree "$repo" "$wt" fm/forge
-  git -C "$wt" commit -q --allow-empty -m 'worker head, not pushed from this copy'
-  # The pipeline's own commit: on the forge and in the gate repo, never
-  # fetched into the worker clone.
-  forge_head=0123456789abcdef0123456789abcdef01234567
+  git -C "$wt" commit -q --allow-empty -m 'worker head, pushed when the PR opened'
+  worker_head=$(git -C "$wt" rev-parse HEAD)
+  # The pipeline's own commit on the forge: a child of the worker head that the
+  # worker copy does not check out.
+  git -C "$wt" commit -q --allow-empty -m 'pipeline fix round'
+  forge_head=$(git -C "$wt" rev-parse HEAD)
+  git -C "$wt" reset -q --hard "$worker_head"
   meta="$state/forge.meta"
-  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/5\npr_head=%s\n' \
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/5\npr_head=%s\npr_mergeable=MERGEABLE\n' \
     "$wt" "$repo" "$forge_head" > "$meta"
   accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/5 checks green" \
     "$state" forge "$meta" \
-    || fail "forge-recorded pr_head the worker clone never fetched was refused"
+    || fail "a forge-recorded pr_head carrying the worker branch head was refused"
   accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/6 checks green" \
     "$state" forge "$meta" >/dev/null \
     && fail "pr_head recorded for PR 5 was accepted for a done naming PR 6"
-  pass "a forge-recorded head for the named PR is accepted without a local object"
+  pass "a forge-recorded head for the named PR is accepted when it carries the branch head"
+}
+
+# The measured defect: a completed validation run was announced done while the
+# pull request head was behind the worker branch and decided fixes were missing
+# from it.
+test_recorded_head_behind_the_branch_is_refused() {
+  local repo wt meta state pr_head reason rc
+  repo="$TMP_ROOT/behind-repo"
+  wt="$TMP_ROOT/behind-wt"
+  state="$TMP_ROOT/behind-state"
+  mkdir -p "$state"
+  fm_git_worktree "$repo" "$wt" fm/behind
+  git -C "$wt" commit -q --allow-empty -m 'what the pull request carries'
+  pr_head=$(git -C "$wt" rev-parse HEAD)
+  git -C "$wt" commit -q --allow-empty -m 'a decided fix the pull request lacks'
+  meta="$state/behind.meta"
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/8\npr_head=%s\npr_mergeable=MERGEABLE\n' \
+    "$wt" "$repo" "$pr_head" > "$meta"
+  reason=$(accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/8 checks green" \
+    "$state" behind "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a pull request behind the worker branch was accepted as done (exit $rc)"
+  case "$reason" in
+    *"is behind this copy's branch head"*) ;;
+    *) fail "the refusal did not name the pull request being behind the branch: $reason" ;;
+  esac
+  pass "a pull request head behind the worker branch is refused"
+}
+
+# Conflict-free is part of the same claim: a recorded conflict on that head
+# refuses, as does a recorded merge state that proves nothing.
+test_recorded_conflicting_pr_is_refused() {
+  local repo wt meta state head reason rc
+  repo="$TMP_ROOT/conflict-repo"
+  wt="$TMP_ROOT/conflict-wt"
+  state="$TMP_ROOT/conflict-state"
+  mkdir -p "$state"
+  fm_git_worktree "$repo" "$wt" fm/conflict
+  git -C "$wt" commit -q --allow-empty -m 'the published work'
+  head=$(git -C "$wt" rev-parse HEAD)
+  meta="$state/conflict.meta"
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/9\npr_head=%s\npr_mergeable=CONFLICTING\n' \
+    "$wt" "$repo" "$head" > "$meta"
+  reason=$(accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/9 checks green" \
+    "$state" conflict "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a conflicting pull request was accepted as done (exit $rc)"
+  case "$reason" in
+    *"recorded conflicting"*) ;;
+    *) fail "the refusal did not name the conflict: $reason" ;;
+  esac
+  printf 'kind=ship\nmode=no-mistakes\nworktree=%s\nproject=%s\npr=https://github.com/o/r/pull/9\npr_head=%s\n' \
+    "$wt" "$repo" "$head" > "$meta"
+  reason=$(accept_done ship no-mistakes "$wt" "$repo" "done: PR https://github.com/o/r/pull/9 checks green" \
+    "$state" conflict "$meta")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "a pull request with no recorded merge state was accepted as done (exit $rc)"
+  case "$reason" in
+    *"no recorded conflict-free merge state"*) ;;
+    *) fail "the refusal did not name the missing merge state: $reason" ;;
+  esac
+  pass "a conflicting or unproven pull request is refused"
 }
 
 # A direct-PR worker pushes from its own copy: a commit made after the PR's
@@ -689,7 +757,9 @@ test_moved_branch_without_named_head_is_refused
 test_free_text_sha_is_not_the_named_head
 test_recorded_merged_pr_is_landed_after_prune
 test_merge_marker_binds_to_the_named_pr
-test_forge_recorded_head_is_accepted_without_local_object
+test_forge_recorded_head_ahead_of_the_copy_is_accepted
+test_recorded_head_behind_the_branch_is_refused
+test_recorded_conflicting_pr_is_refused
 test_direct_pr_recorded_head_does_not_cover_unpushed_commit
 test_ci_ready_requires_pr_reference
 test_ci_ready_variants_are_gated

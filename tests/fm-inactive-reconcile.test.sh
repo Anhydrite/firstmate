@@ -102,7 +102,7 @@ write_child() { # <home> <id> <status> [spawn-gen]
     "window=firstmate:fm-$id" "worktree=$home/projects/$id" "project=$home/projects/$id" \
     'harness=codex' 'kind=ship' 'mode=no-mistakes' 'yolo=off' \
     "spawn_gen=$spawn_gen" 'pr=https://example.test/owner/repo/pull/1' \
-    "pr_head=$sha"
+    "pr_head=$sha" 'pr_mergeable=MERGEABLE'
   printf '%s\n' "$status" > "$home/state/$id.status"
   : > "$home/state/$id.turn-ended"
   age "$home/state/$id.meta" "$home/state/$id.status" "$home/state/$id.turn-ended"
@@ -301,6 +301,23 @@ test_unpushed_ci_ready_done_is_not_published() {
   [ ! -s "$MAIN/state/mate.status" ] || fail "unpushed CI-ready done: was published upstream"
   [ "$(outcome_count "$MATE" reported)" = 0 ] || fail "unpushed CI-ready done: left a delivery receipt"
   pass "unpushed CI-ready ship done: is not published upstream"
+}
+
+# The measured defect: a completed validation run was announced done while the
+# pull request head sat behind the worker branch and decided fixes were missing
+# from it. The reconciliation publishes no done for that state, and the next scan
+# re-reads it once the copy and the pull request agree.
+test_pull_request_behind_the_branch_withholds_done() {
+  make_world behind-branch
+  write_child "$MAIN" child 'done: PR https://example.test/owner/repo/pull/1 checks green'
+  git -C "$MAIN/projects/child" commit -q --allow-empty -m 'a decided fix the pull request lacks'
+  FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='run-step' \
+    FM_FAKE_CREW_DETAIL='checks green: PR ready for review · pr=https://example.test/owner/repo/pull/1' \
+    run_reconcile "$MAIN" --startup
+  [ "$(outcome_count "$MAIN" pending)" = 0 ] || fail "a pull request behind the branch left a done receipt"
+  ! grep -q 'inactive-outcome:' "$MAIN/state/.wake-queue" 2>/dev/null \
+    || fail "a pull request behind the branch woke the supervisor as done"
+  pass "a pull request behind the worker branch withholds done"
 }
 
 # Local readiness is recorded by the real ledger pass while it owns metadata.
@@ -1512,6 +1529,7 @@ test_relaunch_cannot_replace_metadata_during_state_snapshot
 test_heartbeat_cap_does_not_delay_reconciliation
 test_scan_marker_replaces_symlink_safely
 test_nonterminal_and_captain_held_states_do_not_report
+test_pull_request_behind_the_branch_withholds_done
 test_watcher_hook_and_idle_secondmate_exemption
 test_watcher_poll_delivers_child_ledger_line_to_parent
 test_stalled_state_read_is_bounded_and_scan_progresses

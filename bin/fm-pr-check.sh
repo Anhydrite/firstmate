@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Record a PR-ready task: store one validated canonical pr=<url> and the forge's
-# exact pr_head=<sha> when available, then atomically arm a static merge poll.
+# Record a PR-ready task: store one validated canonical pr=<url>, the forge's
+# exact pr_head=<sha> and its pr_mergeable= verdict for that head when available,
+# then atomically arm a static merge poll.
 # The poll also wakes when a ready pull request or merge request degrades
 # after its ready report - a failing check on GitHub, a failed head pipeline
 # on GitLab (the readable trace of a merge train dropping the merge request) -
@@ -352,12 +353,32 @@ fi
 # bin/fm-pr-merge.sh reads a GitLab or Forgejo head live at merge time for the
 # same reason, and treats a recorded value that disagrees as stale rather than
 # authoritative.
+# pr_mergeable is read in the same gh call and stored beside that head, so a
+# ship `done` can be judged from the durable record: bin/fm-dod-lib.sh's
+# fm_dod_pr_carries_worker_head requires the recorded head to carry the worker
+# copy's branch head and this verdict to read MERGEABLE. Reading it later from
+# the scan that publishes an inactive terminal outcome would put a forge call in
+# a path that only reads local state. A forge that has not computed mergeability
+# (UNKNOWN) records neither fact, so the record never claims a verdict it does
+# not have.
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_HEAD=
+PR_MERGEABLE=
 if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/dev/null 2>&1; then
-  if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
-    && fm_pr_head_valid "$REMOTE_HEAD"; then
-    PR_HEAD=$REMOTE_HEAD
+  if REMOTE_READ=$(cd "$WT" && gh pr view "$URL" --json headRefOid,mergeable \
+    -q '.headRefOid + " " + .mergeable' 2>/dev/null) \
+    && [ -n "$REMOTE_READ" ]; then
+    if fm_pr_head_valid "${REMOTE_READ%% *}"; then
+      PR_HEAD=${REMOTE_READ%% *}
+      # A mergeability the forge has not computed yet is not a verdict: record
+      # neither fact then, so the ready gate falls back to its named-head
+      # reachability test instead of refusing every later done on a stale
+      # UNKNOWN. Only a real verdict arms the stricter record.
+      case "${REMOTE_READ##* }" in
+        MERGEABLE | CONFLICTING) PR_MERGEABLE=${REMOTE_READ##* } ;;
+      esac
+      [ -n "$PR_MERGEABLE" ] || PR_HEAD=
+    fi
   fi
 fi
 
@@ -505,12 +526,13 @@ STATE_DEVICE=$(fm_pr_file_device "$STATE") || exit 1
 META_TMP=$(mktemp "$STATE/.fm-pr-meta.XXXXXX") || exit 1
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
-    pr=*|pr_head=*) ;;
+    pr=*|pr_head=*|pr_mergeable=*) ;;
     *) printf '%s\n' "$line" >> "$META_TMP" || exit 1 ;;
   esac
 done < "$META"
 printf 'pr=%s\n' "$URL" >> "$META_TMP" || exit 1
 [ -z "$PR_HEAD" ] || printf 'pr_head=%s\n' "$PR_HEAD" >> "$META_TMP" || exit 1
+[ -z "$PR_MERGEABLE" ] || printf 'pr_mergeable=%s\n' "$PR_MERGEABLE" >> "$META_TMP" || exit 1
 chmod 0600 "$META_TMP" || exit 1
 fm_pr_private_file_valid "$META_TMP" 600 "$STATE_DEVICE" || exit 1
 fm_pr_metadata_identity_parse "$META_TMP" || exit 1

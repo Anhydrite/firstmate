@@ -1188,6 +1188,36 @@ SIGNALS
   pass "fm-brief.sh: custom pause verb renders in every scaffold"
 }
 
+# A worker's own shell wait loop (a repeated sleep plus a status or inbox
+# re-read inside one turn) held turns of 41 and 43 minutes while the steering
+# inbox went unread and its rings were lost. Every ship and scout scaffold
+# forbids it outright and names the shape that replaces it: one status line with
+# the recheck time, the job in the background, the turn ended.
+test_ship_and_scout_forbid_a_shell_wait_loop() {
+  local home kind id brief
+  home="$TMP_ROOT/wait-loop-home"
+  mkdir -p "$home/data" "$home/config"
+
+  for kind in ship scout; do
+    id="brief-wait-loop-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    assert_grep "Never write your own shell wait loop" "$brief" \
+      "$kind brief does not forbid a shell wait loop"
+    assert_grep "no repeated \`sleep\` followed by a status or inbox re-read inside one turn" "$brief" \
+      "$kind brief does not name the loop shape it forbids"
+    assert_grep "Wait the other way instead: start the job in the background, append exactly one \`paused [wait=job] [at=<epoch>]:" "$brief" \
+      "$kind brief does not require one status line with the wait in the background"
+    assert_grep "carrying its recheck time, and end your turn" "$brief" \
+      "$kind brief does not require the worker to end the turn while the job runs"
+  done
+  pass "fm-brief.sh: ship and scout briefs forbid a shell wait loop and name the replacement"
+}
+
 test_ship_and_scout_teach_validation_round_pause() {
   local home kind id brief
   home="$TMP_ROOT/validation-round-pause-home"
@@ -1909,6 +1939,7 @@ test_secondmate_marked_request_reporting_contract
 test_secondmate_directory_paths_are_absolute_and_output_is_stable
 test_pause_verb_override_renders_all_brief_scaffolds
 test_ship_and_scout_teach_validation_round_pause
+test_ship_and_scout_forbid_a_shell_wait_loop
 test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
 test_scout_and_secondmate_scaffold

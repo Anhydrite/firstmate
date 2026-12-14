@@ -152,6 +152,14 @@ case "${1:-} ${2:-}" in
     ;;
   "pr view")
     case " $* " in
+      # bin/fm-pr-check.sh's registration read: the forge's exact head and its
+      # mergeable verdict for that head, printed the way its -q expression does.
+      *"--json headRefOid,mergeable"*)
+        [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
+        printf '%s %s\n' "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" \
+          "${FM_TEST_GH_MERGEABLE:-MERGEABLE}"
+        exit 0
+        ;;
       *statusCheckRollup*)
         case " $* " in
           *" --jq "*)

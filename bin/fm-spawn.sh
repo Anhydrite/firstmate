@@ -2600,6 +2600,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # id keeps the worker's session and context instead of starting a cold one, so
   # the relaunched worker remembers the task it was on. The id is read from the
   # pane the TUI printed it in, never guessed or stored by firstmate.
+  # Vibe refuses `--thinking` together with `--resume`, so a resumed relaunch
+  # drops the effort flag below (fm_control_relaunch_effort_flag owns the rule)
+  # rather than emitting a launch line the engine rejects.
   VIBE_RESUME_ID=
   if [ "$RELAUNCH_STATE" = dead ] \
      && [ "$(fm_meta_get "$RELAUNCH_META" harness)" = vibe ]; then
@@ -7950,6 +7953,11 @@ MODELFLAG=$(model_flag_for_harness "$HARNESS" "$MODEL" "$OPENCODE_MAJOR")
 # A pinned Pi launch confines Pi's model lookup to the declared provider.
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || MODELFLAG="--provider $(shell_quote "$WORKER_ACCOUNT_PROVIDER") $MODELFLAG"
 EFFORTFLAG=$(effort_flag_for_harness "$HARNESS" "$EFFORT" "$MODEL" "$OPENCODE_MAJOR") || exit 1
+# A relaunch that resumes a session may have to drop its effort flag: the engine
+# refuses the combination, and a refused launch leaves the replacement never
+# started. bin/fm-control-lib.sh's fm_control_relaunch_effort_flag owns which
+# harnesses do; Vibe is one, and its resume reference is read in this file.
+EFFORTFLAG=$(fm_control_relaunch_effort_flag "$HARNESS" "${VIBE_RESUME_ID:-}" "$EFFORTFLAG")
 LAUNCH=${LAUNCH//__MODELFLAG__/$MODELFLAG}
 LAUNCH=${LAUNCH//__EFFORTFLAG__/$EFFORTFLAG}
 # Relaunch session continuity. Computed here, where the adopted endpoint (T) is

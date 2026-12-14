@@ -358,6 +358,33 @@ fm_control_relaunch_resume_flag() {  # <harness> <registered-agent>
   return 0
 }
 
+# The reasoning-effort arguments a RELAUNCH may keep once it RESUMES a session:
+# <effort-flag-text> when this harness accepts that flag together with the
+# resume form above, nothing when it refuses the combination.
+#
+# This exists because a refused combination means the replacement never starts,
+# which reads exactly like a worker that stays silent. Measured on Vibe
+# (vibe 3.2.0): `vibe --resume <id> --thinking <level>` is rejected outright, so
+# a relaunch of a Vibe task whose session still exists produced a command the
+# engine would not run. Vibe's session is the one relaunch input that arrives
+# outside this table (bin/fm-spawn.sh reads its own pane's `--resume` hint), so
+# the caller passes whether a resume is in play; every other harness keeps its
+# effort flag untouched.
+#
+# Prints the flag text unchanged, so an empty effort flag stays empty and a
+# harness with no rule leaves the launch byte-identical.
+fm_control_relaunch_effort_flag() {  # <harness> <resume-in-play> <effort-flag-text>
+  case "${1-}" in
+    vibe)
+      # The resume form is `--resume <session-id>`, which Vibe refuses to
+      # combine with --thinking; the level is dropped rather than dropping the
+      # session (a cold replacement loses the task context the resume preserves).
+      [ -z "${2-}" ] || return 0
+      ;;
+  esac
+  printf '%s' "${3-}"
+}
+
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the
 # worker but restores its block, so the replacement can `claude --resume` the
 # conversation if the task record holds the session id Claude itself wrote to

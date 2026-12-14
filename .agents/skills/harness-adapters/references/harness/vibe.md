@@ -38,6 +38,11 @@ env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
 - `--model` takes a model alias from `vibe --help`/`vibe config`; `--thinking`
   takes the shared `low|medium|high|xhigh|max` vocabulary (vibe also accepts
   `off` and per-model levels).
+- Leading the launch with `--resume <session-id>` continues the session that id
+  names, and vibe refuses `--thinking` in that same command (measured on 3.2.0).
+  A relaunch that resumes this session's exit hint therefore drops the effort
+  level rather than emitting a launch line the engine rejects
+  (`bin/fm-control-lib.sh`'s `fm_control_relaunch_effort_flag`).
 - `VIBE_ENABLE_UPDATE_CHECKS=false` rides the launch environment. It is read
   through the `VIBE_*` config env layer and disables the background update
   check (`cli-rust/src/event_handler.rs spawn_background_update_check`), so no

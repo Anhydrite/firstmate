@@ -99,6 +99,26 @@ valid_pane() {
   return 0
 }
 
+# The Vibe fork runs its hooks from a scrubbed environment, so TMUX_PANE is
+# absent even when the session really is drawn in a tmux pane. The primary
+# session's own working directory is this home, so an idle pane sitting on it is
+# the delivery channel; ambiguity refuses rather than typing into another task's
+# pane, and a pane that is not the home never matches. A pane sitting on the home
+# but running a plain shell is not a session at all - the crew host opens one of
+# those in its own tmux session, in this very directory - so only a pane whose
+# current command is not a shell counts.
+delivery_pane_by_home() {  # <dir>
+  local dir=${1%/} panes count
+  command -v tmux >/dev/null 2>&1 || return 1
+  panes=$(tmux list-panes -a -F '#{pane_id} #{pane_current_command} #{pane_current_path}' 2>/dev/null) || return 1
+  [ -n "$panes" ] || return 1
+  panes=$(printf '%s\n' "$panes" | awk -v d="$dir" '$3 == d && $2 !~ /^(bash|sh|zsh|fish|dash|ksh)$/ { print $1 }')
+  [ -n "$panes" ] || return 1
+  count=$(printf '%s\n' "$panes" | wc -l)
+  [ "$count" -eq 1 ] || return 1
+  printf '%s' "$panes"
+}
+
 channel_get() {  # <key>
   [ -f "$CHANNEL" ] && [ ! -L "$CHANNEL" ] || return 1
   awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { exit !found }' "$CHANNEL"
@@ -355,6 +375,9 @@ cmd_arm() {
       >/dev/null 2>&1 || true
   fi
   pane=${TMUX_PANE:-}
+  if ! valid_pane "$pane"; then
+    pane=$(delivery_pane_by_home "$FM_HOME") || pane=
+  fi
   if ! valid_pane "$pane"; then
     log "arm: no tmux pane in the hook environment; delivery unavailable session=$session"
     if ! fm_wake_queued_keys check 2>/dev/null | grep -Fx vibe-rewake-channel >/dev/null 2>&1; then
