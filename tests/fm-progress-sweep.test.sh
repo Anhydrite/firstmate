@@ -38,6 +38,16 @@ make_fakebin() {  # <dir>
   mkdir -p "$fb"
   cat > "$fb/tmux" <<'SH'
 #!/usr/bin/env bash
+# The pane target of a -t flag, turned into an environment-variable suffix so
+# each fixture pane can carry its own current command and captured screen.
+pane_key() {
+  local target= prev=
+  for arg in "$@"; do
+    [ "$prev" = -t ] && target=$arg
+    prev=$arg
+  done
+  printf '%s' "$target" | tr -c 'A-Za-z0-9' '_'
+}
 case "${1:-}" in
   list-panes)
     for p in ${FM_FAKE_LIVE_PANES:-}; do printf '%s\n' "$p"; done
@@ -51,20 +61,18 @@ case "${1:-}" in
     exit 0
     ;;
   display-message)
+    key=$(pane_key "$@")
     case "${*: -1}" in
       '#{cursor_y}') printf '%s\n' "${FM_FAKE_CURSOR_Y:-0}" && exit 0 ;;
-      '#{pane_current_command}') [ -n "${FM_FAKE_PANE_CMD:-}" ] && printf '%s\n' "$FM_FAKE_PANE_CMD" && exit 0 ;;
+      '#{pane_current_command}')
+        var="FM_FAKE_PANE_CMD_$key"
+        cmd=${!var:-${FM_FAKE_PANE_CMD:-}}
+        [ -n "$cmd" ] && printf '%s\n' "$cmd" && exit 0
+        ;;
     esac
     ;;
   capture-pane)
-    target=
-    prev=
-    for arg in "$@"; do
-      [ "$prev" = -t ] && target=$arg
-      prev=$arg
-    done
-    key=$(printf '%s' "$target" | tr -c 'A-Za-z0-9' '_')
-    var="FM_FAKE_SCREEN_$key"
+    var="FM_FAKE_SCREEN_$(pane_key "$@")"
     [ -n "${!var:-}" ] || exit 1
     printf '%s\n' "${!var}"
     exit 0
@@ -206,7 +214,7 @@ test_sweep_finished_and_unanswered_live_workers() {
   assert_equals "orphan ready-to-land" "$(row_of "$out" landable)" "finished work within merge authority is an orphan"
   assert_equals "orphan finished-needs-landing-call" "$(row_of "$out" approval)" "finished work needing the captain's word is an orphan until held"
   assert_equals "orphan terminal-needs-decision" "$(row_of "$out" asking)" "an unanswered decision past grace is an orphan"
-  assert_equals "progressing idle-watched" "$(row_of "$out" idle)" "a live idle worker whose working comes only from the status log is not working"
+  assert_equals "progressing occupancy-unknown-agent-unreadable" "$(row_of "$out" idle)" "a live worker whose working comes only from the status log is not working, and an unreadable endpoint is never read at rest"
   pass "sweep: finished and unanswered work with a live worker is orphaned"
 }
 
@@ -214,7 +222,7 @@ test_sweep_finished_and_unanswered_live_workers() {
 # leaves its pane behind. The pane existing is not the worker being alive: the
 # backend's agent-state probe (fm_backend_agent_state) reads a shell in the
 # foreground as dead, so the row is an orphan, while the same pane running a
-# harness agent stays idle-watched.
+# harness agent stays quiet under a named occupation refusal.
 test_sweep_worker_exited_to_shell_is_an_orphan() {
   local home out
   home=$(make_home pred-shell)
@@ -224,7 +232,7 @@ test_sweep_worker_exited_to_shell_is_an_orphan() {
   assert_equals "orphan worker-dead" "$(row_of "$out" exited)" "a worker that exited to its shell must stay an orphan though its pane exists"
   out=$(run_sweep "$home" FM_FAKE_WINDOWS=exited FM_FAKE_PANE_CMD=claude \
     "FM_FAKE_CREW_STATE_exited=state: working · source: status-log · reading") || fail "sweep failed: $out"
-  assert_equals "progressing idle-watched" "$(row_of "$out" exited)" "a live idle agent in the same pane is idle-watched"
+  assert_equals "progressing occupancy-unknown-capture-failed" "$(row_of "$out" exited)" "a live idle agent in the same pane is quiet only under a named refusal, never read at rest from a screen this backend cannot capture"
   pass "sweep: a worker that exited to its shell is an orphan, not idle-watched"
 }
 
@@ -305,7 +313,7 @@ test_sweep_unanswered_or_stopped_work_is_an_orphan() {
   assert_equals "orphan terminal-blocked" "$(row_of "$out" walled)" "an open blocker behind a later working event is unanswered"
   assert_equals "orphan stopped-parked" "$(row_of "$out" gated)" "a worker parked at a gate is stopped"
   assert_equals "orphan stopped-failed" "$(row_of "$out" crashed)" "a worker whose run failed is stopped"
-  assert_equals "progressing idle-watched" "$(row_of "$out" answered)" "a question resolved by its own key no longer holds the row"
+  assert_equals "progressing occupancy-unknown-agent-unreadable" "$(row_of "$out" answered)" "a question resolved by its own key no longer holds the row"
   pass "sweep: unanswered keyed questions and stopped workers are orphans"
 }
 
@@ -334,30 +342,37 @@ test_sweep_parked_authority_gate_outranks_a_declared_wait() {
 # occupation sensor reads whether a turn is really running on that session,
 # never what the worker declared. It reads the harness's own turn rendering
 # (Vibe's `Esc/Ctrl+C to interrupt` live-turn row over a bare `>` composer), so
-# a running turn is progress, a live session at rest with open work surfaces by
-# name, finished work keeps its landing reason, and an endpoint that does not
-# answer is never read as rest.
+# a running turn is progress, a session at rest with open work surfaces by
+# name, finished work keeps its landing reason, and neither a bare shell window
+# nor an endpoint that does not answer is ever read as the home's session at
+# rest.
 test_sweep_occupation_sensor_reads_the_session_not_its_declarations() {
   local home out
   home=$(make_home pred-occupancy)
-  add_inflight "$home" inturn %60 "working [at=$OLD]: supposedly running" harness=vibe
-  add_inflight "$home" noturn %61 "working [at=$OLD]: supposedly running" harness=vibe
-  add_inflight "$home" finished %62 "done [at=$OLD]: ready to land" harness=vibe yolo=on
-  add_inflight "$home" gone %63 "working [at=$OLD]: supposedly running" harness=vibe
-  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%60 %61 %62" \
-    "FM_FAKE_SCREEN__60=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
-    "FM_FAKE_SCREEN__61=> " \
-    "FM_FAKE_SCREEN__62=> " \
+  add_inflight "$home" inturn fm:inturn "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" noturn fm:noturn "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" shell fm:shell "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" finished fm:finished "done [at=$OLD]: ready to land" harness=vibe yolo=on
+  add_inflight "$home" gone fm:gone "working [at=$OLD]: supposedly running" harness=vibe
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS="inturn noturn shell finished" \
+    FM_FAKE_PANE_CMD_fm_inturn=vibe FM_FAKE_PANE_CMD_fm_noturn=vibe \
+    FM_FAKE_PANE_CMD_fm_shell=zsh FM_FAKE_PANE_CMD_fm_finished=vibe \
+    "FM_FAKE_SCREEN_fm_inturn=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN_fm_noturn=> " \
+    "FM_FAKE_SCREEN_fm_shell=$ " \
+    "FM_FAKE_SCREEN_fm_finished=> " \
     "FM_FAKE_CREW_STATE_finished=state: done · source: run-step · checks green") || fail "sweep failed: $out"
   assert_equals "progressing turn-running" "$(row_of "$out" inturn)" \
     "a session with a turn actually running must stay silent"
   assert_equals "orphan idle-no-turn" "$(row_of "$out" noturn)" \
     "a live session at rest with open work must surface by name though its declaration says working"
+  assert_equals "orphan worker-dead" "$(row_of "$out" shell)" \
+    "a bare shell window must never be read as the home's session at rest"
   assert_equals "orphan ready-to-land" "$(row_of "$out" finished)" \
     "finished work keeps its landing reason and never an occupancy line"
   assert_equals "orphan worker-dead" "$(row_of "$out" gone)" \
     "an endpoint that does not answer is never read as a session at rest"
-  pass "sweep: the occupation sensor names a live session with no turn, and finished or answering-running work stays silent"
+  pass "sweep: the occupation sensor names a live session with no turn, and finished, shell, or absent sessions are never read as rest"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {
