@@ -376,3 +376,69 @@ region, `ensure`'s install/refresh/silent/refused outcomes, the session-start
 diagnostic and repair, the receiver's silence and home scoping, one delivery per
 queue shape, the durable `vibe-rewake-delivery` wake on an unproved delivery, and
 the stand-down on a lock-owner change or another session's close.
+
+## Supervision classification, measured end to end (2026-12-08)
+
+Hook mode moved supervision out of the turn but left nothing filling the wake queue: `bin/fm-vibe-rewake.sh` watched `state/.wake-queue` and typed a wake when a row existed, while the classifier that creates rows (`bin/fm-watch.sh`, normally under `bin/fm-watch-arm.sh`) ran nowhere, because this mode forbids the session from starting it.
+A worker that finished therefore stayed silent, and that is the gap measured here.
+Both halves now belong to the detached rewaker: it keeps one `bin/fm-watch-arm.sh` cycle as its own tracked child, absorbs its output, and delivers what that cycle queues.
+
+Measurement fixture, outside any real home.
+It replaces only the terminal (a fake tmux whose composer turns busy on Enter, the same transition the production code proves) and the harness process name (`vibe-rs`, a copy of bash, which is how `bin/fm-session-lock-lib.sh` identifies a Vibe session).
+Everything else is the production path: the real hook entry point (`fm-vibe-rewake.sh arm <session> turn_completed`), the real arm, the real watcher, the real queue, and production poll cadences (`FM_POLL` 15s, `FM_SIGNAL_GRACE` 30s, `FM_VIBE_REWAKE_POLL` 2s).
+The fixture home holds one in-flight `state/probe.meta`, a live `state/.lock`, and a `state/probe.status` whose pre-existing `working:` line is already marked surfaced, so the only new event is the one the worker appends.
+
+The measured gap, against the rewaker as shipped (`git show HEAD:bin/fm-vibe-rewake.sh`):
+
+```
+start=2026-12-08T09:58:27Z lock_pid=1786852
+appending done: at 2026-12-08T09:58:30Z
+queue_rows=0            # state/.wake-queue did not even exist
+queue_bytes=0
+typed=0                 # nothing reached the pane
+--- rewaker log ---
+2026-12-08T09:58:27 run: started pid=1786854 session=session-r pane=%7 lock_pid=1786852
+```
+
+Twelve seconds after a `done:` line was appended, the rewaker had logged nothing but its own start: it was polling an empty queue nothing would ever fill.
+
+The same home with only `bin/fm-watch.sh` running classifies that status change and queues it, which is the half the hook mode had lost:
+
+```
+before_rows=0
+$ FM_HOME=<fixture> FM_POLL=1 bin/fm-watch.sh
+signal: <fixture>/state/probe.status
+after_rows=2
+```
+
+The fixed rewaker, driven only by the hook entry point, with no session action at any point:
+
+```
+fixture=<fixture> prepared at 2026-12-08T09:56:57Z
+session_lock_source: pid=1743610 comm=vibe-rs
+== 1. a turn end arms the detached rewaker through the installed hook path (2026-12-08T09:56:57Z)
+status: channel: session=session-proof pane=%7 lock_pid=1743610 delivered= rewaker: running pid=1744108 session=session-proof pane=%7 queue: pending=0 shape=none watch: running pid=1744157 session=session-proof
+after 20s idle: typed=0 queue=0
+== 2. the worker appends its done: line while the session is idle (2026-12-08T09:57:18Z)
+== 3. delivered at 2026-12-08T09:58:02Z, 219 polls of 0.2s after the append, no session action
+typed_lines=1:
+09:58:02Z firstmate: a supervision wake is queued for this home. Run bin/fm-wake-drain.sh, handle every entry it prints, then run the exact WAKE_ACK_REQUIRED --ack-through command. The turn-end hook owns continuity, so do not run bin/fm-watch.sh or bin/fm-watch-arm.sh.
+queue_rows=2:
+1796723880	1	signal	probe.status	signal: <fixture>/state/probe.status
+1796723880	2	signal	probe.status	signal: <fixture>/state/probe.status
+rewaker log:
+2026-12-08T09:56:57 run: started pid=1744108 session=session-proof pane=%7 lock_pid=1743610
+2026-12-08T09:56:57 run: watcher cycle started arm=1744157 pid=1744108
+status: channel: session=session-proof pane=%7 lock_pid=1743610 delivered= rewaker: stopped queue: pending=2 shape=1:2 watch: stopped
+== 4. session close stands delivery and classification down (2026-12-08T09:58:02Z)
+status_after_stop: channel: none rewaker: stopped queue: pending=2 shape=1:2 watch: stopped
+channel_after_stop=0 watch_pidfile_after_stop=0
+```
+
+The `done:` line appended at 09:57:18 reached the idle terminal at 09:58:02 with 44 seconds of latency and no action from the session: one 15s watcher poll, then the watcher's own 30s signal grace before it closes the reason line, then the 2s delivery poll.
+That latency is the watcher's, not this mechanism's, and it is the same one the pre-hook mode had.
+Each idle second before the append produced no wake, so an in-progress status line still does not disturb an idle session.
+
+`delivered=1:2` in the channel after the delivery is the single-delivery record: a second pass over the same queued rows never types a second doorbell, and the session end clears the channel, the rewaker pidfile, and the classification cycle's pidfile, leaving no process behind.
+
+`tests/fm-vibe-hook.test.sh` pins the loop without a real Vibe session: `fm-vibe-rewake: a worker's done: line typed while the session is idle is classified and delivered` (a primed status file stays quiet, one appended `done:` line is classified into the queue and typed exactly once) and `fm-vibe-rewake: a session close leaves no supervision cycle behind` (the watcher the rewaker started is gone after the close).

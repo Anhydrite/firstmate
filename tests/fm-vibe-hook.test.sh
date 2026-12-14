@@ -13,6 +13,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-vibe-hook)
+LOCK_PID=
+REWAKE_PID=
 
 # --- installer ----------------------------------------------------------------
 
@@ -406,6 +408,115 @@ test_stop_never_ends_another_sessions_delivery() {
   pass "fm-vibe-rewake: a close only stands down the delivery its own session owns"
 }
 
+# --- classification ----------------------------------------------------------
+
+# A home with in-flight work, a live session lock, an idle composer, and NO
+# queued wake: the shape a Vibe session is in while it waits after a turn end.
+# The status content that already existed is primed as surfaced through the
+# production signature owner, exactly as a drain leaves it, so the only new
+# event left to classify is the one a test appends.
+classify_home() {  # <dir>
+  local home=$1
+  mkdir -p "$home/state"
+  sleep 120 &
+  LOCK_PID=$!
+  printf '%s\n' "$LOCK_PID" >"$home/state/.lock"
+  : >"$home/state/probe.meta"
+  printf 'working [at=%s]: probe started\n' "$(date +%s)" >"$home/state/probe.status"
+  FM_STATE_OVERRIDE="$home/state" bash -c '
+    # shellcheck disable=SC1090,SC1091
+    . "$1"
+    fm_wake_status_mark_current "$2" "$3"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$home/state" "$home/state/probe.status" \
+    || fail "the fixture must prime the pre-existing status content as surfaced"
+  write_channel "$home" session-f "%7" "$LOCK_PID"
+}
+
+# The hook mode's whole supervision contract: a worker's terminal status line
+# appended while the session sits idle must reach that session's terminal with
+# no action from it. Before this, the rewaker watched a queue nothing filled.
+classify_run() {  # <home> <fakebin> <state> <session>
+  FAKE_TMUX_STATE="$3" FAKE_TMUX_PANE="${5:-%7}" PATH="$2:$PATH" \
+    FM_HOME="$1" FM_VIBE_REWAKE_POLL=1 FM_VIBE_REWAKE_SEND_TIMEOUT=5 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_GUARD_GRACE=300 "$ROOT/bin/fm-vibe-rewake.sh" run "$4" "${5:-%7}" "$LOCK_PID" \
+    >/dev/null 2>&1 &
+  REWAKE_PID=$!
+}
+
+# Wait <polls> x 0.2s for <path> to exist and be non-empty.
+wait_nonempty() {  # <path> <polls>
+  local path=$1 polls=$2 i=0
+  while [ "$i" -lt "$polls" ] && [ ! -s "$path" ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  [ -s "$path" ]
+}
+
+test_rewaker_classifies_a_status_change_into_a_delivered_wake() {
+  local home="$TMP_ROOT/classify" fakebin state typed i
+  classify_home "$home"
+  state="$home/fake-tmux"
+  mkdir -p "$state"
+  fakebin=$(fake_tmux "$home/fakebin")
+  classify_run "$home" "$fakebin" "$state" session-f
+  typed="$state/typed"
+  i=0
+  while [ ! -f "$home/state/.vibe-rewake-watch.pid" ] && [ "$i" -lt 100 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  assert_present "$home/state/.vibe-rewake-watch.pid" \
+    "the rewaker must keep one classification cycle running while it waits"
+  # An in-progress status line is not a wake: nothing may be typed for it.
+  sleep 6
+  assert_absent "$typed" "an in-progress status line must not wake the idle session"
+  printf 'done [at=%s]: ready in branch fm/probe\n' "$(date +%s)" >>"$home/state/probe.status"
+  wait_nonempty "$typed" 300 \
+    || fail "a done: line appended while the session is idle must reach its terminal"
+  assert_contains "$(cat "$typed")" "a supervision wake is queued" "the delivered line must be the doorbell"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "probe.status" \
+    "the status change must be classified into the durable queue"
+  assert_equals "1" "$(grep -c 'a supervision wake is queued' "$typed")" \
+    "one queued wake shape must be delivered exactly once"
+  wait "$REWAKE_PID" 2>/dev/null || true
+  assert_absent "$home/state/.vibe-rewake-watch.pid" "a delivered rewaker must stop its classification cycle"
+  kill "$LOCK_PID" 2>/dev/null || true
+  pass "fm-vibe-rewake: a worker's done: line typed while the session is idle is classified and delivered"
+}
+
+test_session_close_stops_the_classification_cycle() {
+  local home="$TMP_ROOT/classify-stop" fakebin state i watch_pid
+  classify_home "$home"
+  state="$home/fake-tmux"
+  mkdir -p "$state"
+  fakebin=$(fake_tmux "$home/fakebin")
+  classify_run "$home" "$fakebin" "$state" session-f
+  i=0
+  while [ ! -f "$home/state/.watch.lock/pid" ] && [ "$i" -lt 100 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+  watch_pid=$(cat "$home/state/.watch.lock/pid" 2>/dev/null || true)
+  [ -n "$watch_pid" ] || fail "the rewaker must publish the watcher it started"
+  FM_HOME="$home" "$ROOT/bin/fm-vibe-rewake.sh" stop session-f \
+    || fail "session close must succeed"
+  wait "$REWAKE_PID" 2>/dev/null || true
+  assert_absent "$home/state/.vibe-rewake.pid" "session close must stand the rewaker down"
+  assert_absent "$home/state/.vibe-rewake-watch.pid" "session close must release the classification cycle"
+  i=0
+  while [ "$i" -lt 100 ] && kill -0 "$watch_pid" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$watch_pid" 2>/dev/null; then
+    fail "no supervision cycle may outlive the session that started it (watcher $watch_pid still alive)"
+  fi
+  kill "$LOCK_PID" 2>/dev/null || true
+  pass "fm-vibe-rewake: a session close leaves no supervision cycle behind"
+}
+
 # --- automatic session-start repair -------------------------------------------
 
 test_ensure_repairs_a_missing_or_stale_hook() {
@@ -527,6 +638,8 @@ fm_test_run \
   test_stop_terminates_the_rewaker_and_clears_the_channel \
   test_stop_never_ends_another_sessions_delivery \
   test_rewaker_stands_down_when_the_lock_owner_changes \
+  test_rewaker_classifies_a_status_change_into_a_delivered_wake \
+  test_session_close_stops_the_classification_cycle \
   test_ensure_repairs_a_missing_or_stale_hook \
   test_ensure_creates_only_inside_an_existing_vibe_home \
   test_bootstrap_reports_and_repairs_the_vibe_hook

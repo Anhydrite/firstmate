@@ -1,9 +1,7 @@
 # vibe (Mistral Vibe CLI)
 
-Verified on vibe 3.2.0 through a tmux pane on Linux, and re-verified on 3.2.2 for
-the update offer, its safe answer, and the interrupt path (captures in
-`tests/captures/vibe-3.2.2`). Crewmate and scout adapter only: it has no primary
-wake adapter and never runs a secondmate.
+Verified on vibe 3.2.0 through a tmux pane on Linux, and re-verified on 3.2.2 for the update offer, its safe answer, and the interrupt path (captures in `tests/captures/vibe-3.2.2`).
+Crewmate and scout launches are verified, and a primary's own supervision is hook-owned (`bin/fm-vibe-rewake.sh`, `docs/supervision-protocols/vibe.md`); it never runs a secondmate.
 
 ## Identity
 
@@ -62,7 +60,7 @@ env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
   the delivery acknowledgement that a submitted Enter landed
   (`FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT`). It is a delivery guard only: no
   recorded busy state is written from rendered text.
-- vibe exposes no hook or event stream, so there is no busy-state adapter and a
+- vibe's event hooks carry no worker task state, so there is no busy-state adapter and a
   task's state comes from the `fm-spawn`/`fm-interrupt`/`fm-recovery` records
   plus that rendered acknowledgement.
 

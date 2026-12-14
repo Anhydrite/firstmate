@@ -109,9 +109,10 @@ case "$HARNESS" in
     exit 1 ;;
   claude|codex|opencode|pi|grok|cursor|omp|agy) SNIPPET="$DOC_DIR/$HARNESS.md" ;;
   # vibe's wake mechanism is its installed event hook: the snippet ends the turn
-  # and lets the detached rewaker re-deliver a queued wake into the idle pane
-  # (docs/verification/vibe.md). A home without the hook install falls back to
-  # the bounded foreground wait the snippet names.
+  # and lets the detached rewaker own both halves of hook-mode supervision, the
+  # classification cycle that queues events and their delivery into the idle
+  # pane (docs/verification/vibe.md). A home without the hook install falls back
+  # to the bounded foreground wait the snippet names.
   vibe) SNIPPET="$DOC_DIR/vibe.md" ;;
   pi-signed) SNIPPET="$DOC_DIR/pi.md" ;;
   *) HARNESS=unknown; SNIPPET="$DOC_DIR/unknown.md" ;;
@@ -252,7 +253,7 @@ repair_line() {
       printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with ' "$grok_arm" ' as its own Grok tracked background task, never shell &.'
       ;;
     vibe)
-      printf '%s%s\n' "$prefix" 'repair missing wake delivery by ending this turn, which lets the installed notification hook re-arm bin/fm-vibe-rewake.sh; inspect bin/fm-vibe-rewake.sh status first, and never run bin/fm-watch-arm.sh here.'
+      printf '%s%s\n' "$prefix" 'repair missing wake delivery or classification by ending this turn, which lets the installed notification hook re-arm bin/fm-vibe-rewake.sh with its own watcher cycle; inspect bin/fm-vibe-rewake.sh status first, and never run bin/fm-watch.sh or bin/fm-watch-arm.sh here.'
       ;;
     cursor)
       printf '%s%s\n' "$prefix" 'watcher supervision is owned by the stop-hook park; inspect the hook registration and watcher startup path before ending the turn.'
@@ -301,7 +302,7 @@ ordinary_wake_line() {
       printf '%s%s%s\n' '- Ordinary wake: re-arm exactly one ' "$grok_arm" ' Grok tracked background task as directed below.'
       ;;
     vibe)
-      printf '%s\n' '- Ordinary wake: the installed Vibe hook already owns wake delivery; drain and handle the wake, and do not arm another cycle yourself.'
+      printf '%s\n' '- Ordinary wake: the installed Vibe hook already owns classification and wake delivery; drain and handle the wake, and do not arm another cycle yourself.'
       ;;
     cursor)
       printf '%s\n' '- Ordinary wake: the stop-hook park (bin/fm-turnend-guard-cursor.sh) already owns watcher continuity; drain and handle the wake, and do not arm another cycle yourself.'

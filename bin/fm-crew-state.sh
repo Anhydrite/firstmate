@@ -1484,7 +1484,18 @@ if [ "$HAVE_RUN" = 1 ]; then
     else
       case "$status" in
         ci)             RUN_STATE=working; RUN_DETAIL="ci running" ;;
-        running|fixing) RUN_STATE=working; RUN_DETAIL="validating ($status)" ;;
+        running|fixing)
+          RUN_STATE=working; RUN_DETAIL="validating ($status)"
+          # Its own SEP component, not free text inside the detail: consumers
+          # compare a whole component for equality (fm-classify-lib.sh's
+          # crew_run_activity_is_recent), so nothing a step name or a later note
+          # happens to contain can mint it. Minted only on positive evidence, so
+          # the watcher's validating deferral never reads a quiet pipeline as
+          # alive; nm_run_activity_is_recent above owns the derivation.
+          if nm_run_activity_is_recent; then
+            RUN_DETAIL="$RUN_DETAIL$SEP$FM_RUN_ACTIVITY_RECENT"
+          fi
+          ;;
         completed)      RUN_STATE="done"; RUN_DETAIL="run completed" ;;
         failed)
           if nm_reclassify_failed_run_as_held_green; then :; else
