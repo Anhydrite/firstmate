@@ -40,9 +40,9 @@
 #                   plain hold for a dated hold with no kind)
 #   paused          the status log's current declared paused: wait - unless
 #                   bin/fm-crew-state.sh reports a parked ask-user gate, or
-#                   the wait's declared deadline has passed (an undated wait
-#                   stays a typed reason), in which case the occupation sensor
-#                   decides
+#                   the wait's declared deadline has passed, or the wait is
+#                   undated and older than FM_PAUSE_UNDATED_MAX_SECS, in which
+#                   case the occupation sensor decides
 #   captain-held    the status log's verified captain-held transfer
 #   grace           under FM_PROGRESS_GRACE_SECS (default 600) since the newest
 #                   of the status log, the task record, or a steering-inbox
@@ -225,9 +225,9 @@ EOF
 #   busy    turn-signature | backend-native (only the exact native `busy`;
 #           a native `idle` is narrower than turn state and never rest proof)
 #   idle    composer-empty
-#   unknown no-endpoint | endpoint-absent | agent-dead | agent-missing |
-#           agent-unreadable | agent-unverified | harness-undeclared |
-#           capture-failed | composer-<verdict>
+#   unknown no-endpoint | endpoint-absent | endpoint-unreadable | agent-dead |
+#           agent-missing | agent-unreadable | agent-unverified |
+#           harness-undeclared | capture-failed | composer-<verdict>
 #
 # The endpoint must still be THIS task's endpoint (the recorded target must
 # answer for the task's own label) and its foreground must be a proven live
@@ -242,7 +242,16 @@ occupation_verdict() {  # <backend> <target> <harness> <expected-label>
   local backend=$1 target=$2 harness=$3 label=$4 native agent tail40 composer
   [ -n "$target" ] || { printf 'unknown no-endpoint\n'; return 0; }
   fm_backend_target_exists "$backend" "$target" "$label" >/dev/null 2>&1 \
-    || { printf 'unknown endpoint-absent\n'; return 0; }
+    || {
+      case "$target" in
+        %*) printf 'unknown endpoint-absent\n'; return 0 ;;
+      esac
+      case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
+        unreadable) printf 'unknown endpoint-unreadable\n' ;;
+        *) printf 'unknown endpoint-absent\n' ;;
+      esac
+      return 0
+    }
   agent=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)
   case "$agent" in
     alive) ;;
@@ -379,14 +388,23 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
       continue
     fi
     # A wait whose deadline is still ahead is a valid typed reason and the
-    # sensor stays silent. A wait whose deadline has passed, or one that never
-    # declared a deadline, is left to the session itself.
+    # sensor stays silent. A wait whose deadline has passed, and an undated
+    # wait older than the shared undated-pause bound, are left to the session
+    # itself.
     if wait_until=$(status_paused_until "$wait_line" 2>/dev/null); then
       now_epoch=$(date +%s)
       if [ "$wait_until" -gt "$now_epoch" ]; then
         emit progressing "$id" paused
         continue
       fi
+      occupation_decide "$id" "$meta"
+      continue
+    fi
+    undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
+    case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
+    now_epoch=$(date +%s)
+    if [ "$(status_pause_age "$wait_line" "$(fm_path_age "$STATE/$id.status")" "$now_epoch")" \
+      -gt "$undated_max" ]; then
       occupation_decide "$id" "$meta"
       continue
     fi

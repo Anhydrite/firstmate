@@ -256,6 +256,11 @@ test_sweep_unreadable_endpoint_is_not_a_dead_worker() {
   age_anchors "$home" nowhere
   out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
   assert_equals "orphan worker-dead" "$(row_of "$out" nowhere)" "a task record that names no endpoint is a dead worker, not an unreadable one"
+  add_inflight "$home" pausedflaky fm:pausedflaky \
+    "paused [wait=job] [at=$OLD]: until 2020-01-01T00:00Z"
+  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
+  assert_equals "orphan occupancy-unknown-endpoint-unreadable" "$(row_of "$out" pausedflaky)" \
+    "a transient endpoint read failure on a sensor-decided row names endpoint-unreadable, not absence"
   pass "sweep: an unreadable endpoint is not reported as a dead worker"
 }
 
@@ -419,12 +424,19 @@ test_sweep_occupation_sensor_decides_after_a_declared_wait_expires() {
     "paused [wait=job] [at=$OLD]: drive call, until 2020-01-01T00:00Z" harness=vibe
   add_inflight "$home" pausepastbusy fm:pausepastbusy \
     "paused [wait=job] [at=$OLD]: drive call, until 2020-01-01T00:00Z" harness=vibe
-  out=$(run_sweep "$home" FM_FAKE_WINDOWS="pausefuture pausepast pausepastbusy" \
+  add_inflight "$home" pauseyoung fm:pauseyoung \
+    "paused [wait=job] [at=$OLD]: drive call" harness=vibe
+  add_inflight "$home" pauseundated fm:pauseundated \
+    "paused [wait=job] [at=1000000000]: drive call" harness=vibe
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS="pausefuture pausepast pausepastbusy pauseyoung pauseundated" \
     FM_FAKE_PANE_CMD_fm_pausefuture=vibe FM_FAKE_PANE_CMD_fm_pausepast=vibe \
-    FM_FAKE_PANE_CMD_fm_pausepastbusy=vibe \
+    FM_FAKE_PANE_CMD_fm_pausepastbusy=vibe FM_FAKE_PANE_CMD_fm_pauseyoung=vibe \
+    FM_FAKE_PANE_CMD_fm_pauseundated=vibe \
     "FM_FAKE_SCREEN_fm_pausefuture=> " \
     "FM_FAKE_SCREEN_fm_pausepast=> " \
-    "FM_FAKE_SCREEN_fm_pausepastbusy=⣾ Generating… (8s Esc/Ctrl+C to interrupt)") \
+    "FM_FAKE_SCREEN_fm_pausepastbusy=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN_fm_pauseyoung=> " \
+    "FM_FAKE_SCREEN_fm_pauseundated=> ") \
     || fail "sweep failed: $out"
   assert_equals "progressing paused" "$(row_of "$out" pausefuture)" \
     "a declared wait whose deadline is still ahead stays a typed reason though the session is at rest"
@@ -432,7 +444,11 @@ test_sweep_occupation_sensor_decides_after_a_declared_wait_expires() {
     "an expired declared wait surfaces the proven-rest session by name"
   assert_equals "progressing turn-running" "$(row_of "$out" pausepastbusy)" \
     "a running turn outranks an expired declared wait"
-  pass "sweep: a future declared wait stays silent and an expired one is decided by the sensor"
+  assert_equals "progressing paused" "$(row_of "$out" pauseyoung)" \
+    "a young undated wait stays a typed reason"
+  assert_equals "orphan idle-no-turn" "$(row_of "$out" pauseundated)" \
+    "an undated wait older than the shared bound is decided by the sensor"
+  pass "sweep: a future or young declared wait stays silent and an expired or aged one is decided by the sensor"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {

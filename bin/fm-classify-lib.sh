@@ -2946,7 +2946,7 @@ crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
 crew_parked_human_gate() {  # <id> <read-budget-seconds> [state-line] -> "<run>\t<step>\t<checksum>"
   local id=$1 line=${3-} run step='' checksum='' rest part
   [ -n "$id" ] || return 1
-  if [ -z "$line" ]; then
+  if [ "$#" -lt 3 ]; then
     line=$(fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
   fi
   [ -n "$line" ] || return 1
