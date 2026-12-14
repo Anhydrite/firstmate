@@ -5508,6 +5508,94 @@ test_own_autonomous_run_is_left_alone() {
   pass "a task-owned autonomous running step is left alone rather than aborted"
 }
 
+# --- cleanup of a FINISHED task ---------------------------------------------
+# A task whose journal carries its terminal event and whose session produces no
+# turn is finished (bin/fm-classify-lib.sh's crew_finished_terminal). That
+# finished reading never weakens the one authority on whether cleanup may run:
+# the unlanded-work test. A finished lane holding unlanded work is refused, the
+# refusal names that work, and its endpoint is left alone.
+
+# Write a tmux stub that answers this task's own endpoint and records every
+# kill-window it is asked for. Args: case_dir
+add_recording_tmux() {
+  local case_dir=$1
+  cat > "$case_dir/fakebin/tmux" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  list-windows)
+    case "\$*" in
+      *'#{window_id}|#{window_index}|#{window_name}'*) printf '%s\n' '@1|0|fm-task-x1' ;;
+      *) printf '%s\n' fm-task-x1 ;;
+    esac ;;
+  capture-pane) printf 'all quiet\n> \n' ;;
+  display-message) printf '%%1\n' ;;
+  kill-window) printf '%s\n' "\$*" >> "$case_dir/kill.log" ;;
+esac
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+}
+
+# Record the task's finished session: a terminal journal and the settled idle
+# record its own adapter writes at turn end. Args: case_dir
+arm_finished_session() {
+  local case_dir=$1 gen
+  printf 'harness=claude\n' >> "$case_dir/state/task-x1.meta"
+  printf 'done: implementation complete\n' > "$case_dir/state/task-x1.status"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$case_dir/state" task-x1)
+  "$ROOT/bin/fm-busy-event.sh" apply "$case_dir/state" task-x1 idle --gen "$gen" \
+    --source claude-hook --event stop
+}
+
+test_finished_task_with_unlanded_work_refuses_cleanup() {
+  local case_dir rc out
+  case_dir=$(make_case finished-unlanded)
+  write_meta "$case_dir" no-mistakes ship
+  arm_finished_session "$case_dir"
+  wt_commit_file "$case_dir" fix.txt "unlanded content" "the unlanded fix"
+  add_recording_tmux "$case_dir"
+
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-crew-state.sh" task-x1)
+  assert_contains "$out" 'state: done' \
+    'finished-unlanded: a terminal journal with a quiet session is not finished'
+  assert_not_contains "$out" 'state: unknown' \
+    'finished-unlanded: the finished task is still read as unknown'
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" 'finished-unlanded: cleanup should refuse unlanded work'
+  assert_grep 'REFUSED: worktree' "$case_dir/stderr" \
+    'finished-unlanded: the refusal did not name the worktree'
+  assert_grep 'unlanded fix' "$case_dir/stderr" \
+    'finished-unlanded: the refusal did not name the unlanded work'
+  assert_absent "$case_dir/kill.log" \
+    'finished-unlanded: a refused cleanup closed the endpoint anyway'
+  assert_present "$case_dir/state/task-x1.meta" \
+    'finished-unlanded: a refused cleanup removed the task record'
+  pass 'a finished task holding unlanded work is refused, with the work named and its endpoint untouched'
+}
+
+test_finished_task_with_landed_work_closes_exactly_its_window() {
+  local case_dir rc
+  case_dir=$(make_case finished-landed)
+  write_meta "$case_dir" no-mistakes ship
+  arm_finished_session "$case_dir"
+  wt_commit_file "$case_dir" fix.txt "landed content" "the landed fix"
+  add_fork_with_pushed_branch "$case_dir"
+  add_recording_tmux "$case_dir"
+
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "finished-landed: cleanup should succeed: $(cat "$case_dir/stderr")"
+  [ "$(grep -c 'kill-window' "$case_dir/kill.log" 2>/dev/null || printf 0)" = 1 ] \
+    || fail "finished-landed: expected exactly one window close: $(cat "$case_dir/kill.log" 2>/dev/null)"
+  grep -F -- '=firstmate:=fm-task-x1' "$case_dir/kill.log" >/dev/null \
+    || fail "finished-landed: the closed window was not this task's own: $(cat "$case_dir/kill.log")"
+  pass 'a finished task whose work landed closes exactly its own window'
+}
+
 test_leaked_worktree_process_is_reaped() {
   local case_dir rc pid
   case_dir=$(make_case leaked-process-reap)
@@ -6866,3 +6954,5 @@ test_process_spawned_during_grace_is_reaped_on_later_pass
 test_persistent_scan_refuses_after_bounded_retries
 test_process_exit_during_identity_lookup_does_not_refuse
 test_run_abort_precedes_process_reap_precedes_worktree_removal
+test_finished_task_with_unlanded_work_refuses_cleanup
+test_finished_task_with_landed_work_closes_exactly_its_window

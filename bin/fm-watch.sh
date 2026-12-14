@@ -32,8 +32,7 @@
 #                          human the wait is on. Only when neither absorb class
 #                          applies does the log's latest recognized status event decide:
 #                          terminal (captain-relevant) or non-terminal (no verb),
-#                          both surfaced at once, except that, in a home with
-#                          config/finished-parked-stale-bound (off by default), a
+#                          both surfaced at once, except that a
 #                          finished-and-parked lane (finished_parked_stale_bound)
 #                          alarms once per record and logs later redraws as parked. A provably-working stale past the
 #                          wedge threshold also surfaces, with an "escalation N"
@@ -3356,8 +3355,8 @@ captain_call_stale_bound() {  # <window-key> <task>
   stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"
 }
 
-# Opt-in: only a home with config/finished-parked-stale-bound (docs/configuration.md)
-# runs this bound; without it every redraw of a finished lane alarms as before.
+# Always on: every home runs this bound, because a finished lane's repeated
+# alarm is never evidence of anything.
 # Bound a terminal stale alarm for a lane that is finished and parked, the one
 # shape whose repeated alarm is the success condition rather than a wedge: an
 # idle parked pane still churns its hash on every redraw, and each new hash used
@@ -3370,8 +3369,9 @@ captain_call_stale_bound() {  # <window-key> <task>
 #     worker has not answered is still the worker's to act on. Any running,
 #     fixing, or parked run, any declared wait, and any refused ready report
 #     reads as something else here;
-#   - idle pane: the semantic busy-state contract (bin/fm-busy-lib.sh) gives an
-#     exact idle verdict; busy, unknown, dead, or anything unrecognised refuses;
+#   - idle pane: the semantic busy-state contract (bin/fm-busy-lib.sh) gives a
+#     quiet verdict (crew_session_quiet in bin/fm-classify-lib.sh); busy and the
+#     unknown verdicts that describe a live-but-parked session refuse;
 #   - no open decision or blocker: the status log's decision fold holds nothing;
 #   - no visible background work: the pane shows no blocking dialog, such as
 #     Claude's background-task exit picker.
@@ -3406,10 +3406,7 @@ finished_parked_stale_bound() {  # <window-key> <task> <tail40> <crew-state-line
   fi
   if [ -z "$refused" ]; then
     busy=$(fm_busy_classify_meta "$STATE/$task.meta" "$task" "$STATE" "$tail40")
-    case "$busy" in
-      idle\ *) ;;
-      *) refused="idle pane: busy-state verdict is ${busy:-empty}" ;;
-    esac
+    crew_session_quiet "$busy" || refused="idle pane: busy-state verdict is ${busy:-empty}"
   fi
   if [ -z "$refused" ] && [ -n "$(status_open_decisions "$STATE/$task.status")" ]; then
     refused="no open decision or blocker: the status log still holds one open"
@@ -5124,7 +5121,7 @@ EOF
               wedge_episode_end "$key" 0 1
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
-            elif [ -z "$STALE_WAIT_DECLARATION" ] && [ -e "$CONFIG/finished-parked-stale-bound" ] &&
+            elif [ -z "$STALE_WAIT_DECLARATION" ] &&
               finished_parked_stale_bound "$key" "$task" "$tail40" "$crew_line" "$dialog"; then
               # Finished and parked: this record's first sight already alarmed,
               # so a redraw of the idle pane has nothing new to report. The log

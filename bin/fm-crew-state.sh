@@ -97,6 +97,14 @@
 #      worktree's run to report on: it leaves HAVE_RUN=0 so the pane and status
 #      log answer, because a stale record naming this branch must never override
 #      a crew that is visibly working.
+#      Every unanswerable run-step reading in this block goes through
+#      emit_unverified_run_step, which yields first to a FINISHED crew: the
+#      journal's own terminal verdict is reported while the session produces no
+#      live turn and no run on this branch is still active, executing or parked
+#      at a gate (bin/fm-classify-lib.sh's crew_finished_terminal owns that
+#      decision and its evidence). A lane that already wrote `done:` or
+#      `failed:` is therefore never left unknown just because its validation
+#      record could not be read.
 #      A run PARKED at a gate is exempt from the dead-instrument verdict: an
 #      open decision stays open when the instrument dies, so it keeps its gate
 #      and findings.
@@ -145,14 +153,14 @@
 #      terminal outcome by bin/fm-inactive-reconcile.sh. A false SUCCESS is the
 #      worse of the two mistakes, because nobody goes looking, so the currency
 #      test is the same in both directions: a later run on this branch that
-#      cannot be bound here is reported as unknown - history, but no proof of
-#      the present. A FAILED reading is additionally answered from a newer
+#      cannot be bound here leaves the present unprovable - history, but no
+#      proof of the present - except that a later COMPLETED row still lets the
+#      crew's own terminal `done:` plus a quiet session publish the finished
+#      verdict. A FAILED reading is additionally answered from a newer
 #      record where one states a terminal outcome for this worktree: a later
 #      COMPLETED run the ledger proves is current, or the ledger's own FAILED
 #      verdict; a later CANCELLED row carries no verdict, so it leaves the
-#      failure unprovable (unknown) like any other unbindable row. A DONE
-#      reading claims no such verdict, because unknown is already the whole
-#      answer a contradicted success may publish.
+#      failure unprovable (unknown) like any other unbindable row.
 #      Because the ledger has no run ID,
 #      an equal head does not identify a rerun; a terminal row supplies newer
 #      truth when its observable status, head, or PR differs. Nothing else does,
@@ -170,7 +178,8 @@
 #      failure was hidden or a crew's mid-run word was minted as a terminal
 #      verdict. The reader now claims no ordering between the log and the run:
 #      where a later ledger row leaves the current state unprovable it answers
-#      unknown, and otherwise the failed reading stands.
+#      unknown, except the terminal-done-plus-quiet-session case under a later
+#      COMPLETED row, and otherwise the failed reading stands.
 #      Independently of outcome, a terminal reading publishes a PR only when the
 #      current-run evidence still attributes that reading, or when the ledger
 #      offers no row for this branch at all: an absent row is absence of
@@ -211,10 +220,12 @@
 #      proven historical head, or kind=scout): fall back to the recorded
 #      backend's pane busy state, then the resolved status declaration
 #      when its verb maps to a recognized run-state. Decision-only events such as
-#      `resolved` never become current state or detail. With config/done-head-latch
-#      set, a Codex pane, which is unverified by design, stays unknown except
-#      that a ship `done:` the named-head gate accepts reads done from the
-#      status log and latches a local-only head.
+#      `resolved` never become current state or detail. A quiet verdict permits
+#      a terminal `done:`/`failed:` journal to supply the finished verdict. A
+#      Codex pane, unverified by design, uses that same finished decision for a
+#      `failed:` journal, while its done claim runs the named-head gate and the
+#      resumed-work check, and latches a local-only head only when the gate
+#      accepts.
 #   5. Missing meta or torn-down worktree: report unknown · none. If no run is
 #      attributed to this crew, a dead endpoint also reports unknown · none rather
 #      than trusting a stale status log. On tmux, herdr, and rex, which own a
@@ -226,9 +237,8 @@
 #      capture as gone. The fallback's own comment owns the per-verdict rules.
 #
 # Read-only apart from bin/fm-dod-lib.sh's local-only done-head latch, which
-# runs only for a Codex pane when config/done-head-latch is set. Always
-# exits 0 on a successful read regardless of state; exit 2 only on a usage
-# error (no id).
+# runs for an accepted Codex pane done claim. Always exits 0 on a successful
+# read regardless of state; exit 2 only on a usage error (no id).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -453,6 +463,75 @@ crew_busy_verdict() {  # <target>
   local tail40
   tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
+}
+
+# emit_unverified_run_step: report an unanswerable run-step reading, except when
+# the crew is FINISHED. A record the helper cannot bind - an inventory it cannot
+# read, a code identity this copy cannot prove, a ledger row another branch's
+# answer - used to read `unknown` even when the crew had already written its
+# terminal event and stopped producing turns, so a finished lane stayed unknown
+# for good and the watcher kept surfacing its idle pane.
+# The finished reading is built from facts this read already owns, never from a
+# new source: bin/fm-classify-lib.sh's crew_finished_terminal over the journal's
+# current declaration and the same semantic busy state every other pane read
+# uses. A `done:` goes through the one done-authority (emit_ship_status_done, so
+# bin/fm-dod-lib.sh still refuses a claim whose named head it cannot reach), and
+# a `failed:` is reported from the status log.
+# A run that is still active means the crew may still be producing or waiting
+# at a gate, so the journal's terminal event never wins while one runs: that is
+# the one place the caller's run evidence outranks this fallback. A parked gate
+# outranks a dead instrument, while an executing record from a daemon that
+# ANSWERED down is unverified evidence and does not. The caller passes 1 when
+# its own inventory or ledger proves an attributed run active even though
+# RUN_OUT does not carry that run.
+crew_codex_resumed_after_done() {
+  [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] && return 0
+  [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]
+}
+
+emit_finished_terminal() {  # <busy-verdict> [extra-detail]
+  local verb
+  verb=$(crew_finished_terminal "$LOG" "$KIND" "$1")
+  if [ "$verb" = done ] && [ "$1" = "unknown codex-unverified" ]; then
+    if ! fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE" \
+      || crew_codex_resumed_after_done; then
+      return 1
+    fi
+  fi
+  case "$verb" in
+    done)   emit_ship_status_done "${2:-}" ;;
+    failed) emit failed status-log "$(status_line_note "$LOG_LINE")${2:+${SEP}$2}" ;;
+  esac
+  return 1
+}
+
+emit_unverified_run_step() {  # <detail> [crew-run-active]
+  if [ "${2:-0}" != 1 ] \
+    && ! { [ -n "$RUN_OUT" ] \
+      && [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ] \
+      && fm_nm_run_is_active "$RUN_OUT" \
+      && { fm_nm_run_is_parked "$RUN_OUT" || ! nm_daemon_answered_down; }; }; then
+    runs_list_once
+    if [ "$(fm_nm_run_status_class "$(fm_nm_runs_status_for_worktree "$WT" "$CREW_BRANCH" "$RUNS_LIST")")" != live ]; then
+      emit_finished_terminal "$(crew_busy_verdict "$BACKEND_TARGET")" "$1"
+    fi
+  fi
+  emit unknown run-step "$1"
+}
+
+# run_choice_proves_active: 0 when the inventory selection $1 itself proves a
+# crew run active - a live selected status, or the competing-live-runs
+# ambiguity - even though RUN_OUT does not carry that run.
+run_choice_proves_active() {  # <run_choice>
+  local status
+  case "$1" in
+    selected\|*)
+      IFS='|' read -r _ _ status _ <<< "$1"
+      [ "$(fm_nm_run_status_class "$status")" = live ]
+      ;;
+    unknown\|competing\ live\ runs*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --
@@ -1118,6 +1197,7 @@ HAVE_RUN=0
 RUN_SOURCE=full
 NM_DAEMON_ANSWER=""
 RUN_DEAD_DAEMON=""
+RUN_DEAD_INSTRUMENT=0
 COARSE_STATUS=""
 SELECTED_RUN_ID=""
 # Scouts and secondmates never drive a no-mistakes validation of their own
@@ -1142,9 +1222,13 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
     else
       overview_ok=1
       run_overview=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi) || overview_ok=0
-      [ -n "$run_overview" ] || emit unknown run-step "run inventory unavailable; run id: $(strip_quotes "$(nm_field id)")"
+      [ -n "$run_overview" ] || emit_unverified_run_step "run inventory unavailable; run id: $(strip_quotes "$(nm_field id)")"
       run_choice=$(fm_nm_select_run "$CREW_BRANCH" "$run_overview" "$WT" "$NM_TIMEOUT")
-      [ "$overview_ok" = 1 ] || emit unknown run-step "run inventory unreadable; run ids: $(strip_quotes "$(nm_field id)"), ${run_choice##*|}"
+      if [ "$overview_ok" != 1 ]; then
+        inventory_run_active=0
+        if run_choice_proves_active "$run_choice"; then inventory_run_active=1; fi
+        emit_unverified_run_step "run inventory unreadable; run ids: $(strip_quotes "$(nm_field id)"), ${run_choice##*|}" "$inventory_run_active"
+      fi
     fi
     case "$run_choice" in
       unknown\|*)
@@ -1152,7 +1236,9 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
         if [ "$(strip_quotes "$(nm_field branch)")" = "$CREW_BRANCH" ]; then
           known_run_id=$(strip_quotes "$(nm_field id)")
         fi
-        emit unknown run-step "${run_choice#*|}${known_run_id:+; last reported run id: $known_run_id}"
+        run_choice_active=0
+        if run_choice_proves_active "$run_choice"; then run_choice_active=1; fi
+        emit_unverified_run_step "${run_choice#*|}${known_run_id:+; last reported run id: $known_run_id}" "$run_choice_active"
         ;;
       selected\|*)
         IFS='|' read -r _ selected_id selected_status candidate_ids <<< "$run_choice"
@@ -1182,7 +1268,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                 candidate_detail=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status --run "$candidate_id") || candidate_detail=
                 [ "$candidate_id" = "$selected_id" ] && selected_detail=$candidate_detail
                 if [ -n "$candidate_detail" ] && fm_nm_run_is_active "$candidate_detail"; then
-                  emit unknown run-step "competing live runs; run ids: $candidate_ids"
+                  emit_unverified_run_step "competing live runs; run ids: $candidate_ids" 1
                 fi
                 candidate_head=$(strip_quotes "$(fm_nm_field "$candidate_detail" head)")
                 if [ -z "$runs_ledger" ] && [ -n "$candidate_head" ] && [ "${candidate_head:0:7}" != "${reported_head:0:7}" ]; then
@@ -1192,7 +1278,7 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                   [ "$candidate_id" = "$selected_id" ] && newer_than_selected=1
                 else
                   precedence_status=$?
-                  [ "$precedence_status" = 2 ] && emit unknown run-step "same-head run ordering unverified; run ids: $candidate_ids"
+                  [ "$precedence_status" = 2 ] && emit_unverified_run_step "same-head run ordering unverified; run ids: $candidate_ids"
                   newer_than_all=0
                 fi
               done
@@ -1201,28 +1287,30 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
                 selected_status=running
                 selected_detail=
               elif [ "$newer_than_selected" = 1 ]; then
-                emit unknown run-step "run ordering unverified; run ids: $candidate_ids"
+                emit_unverified_run_step "run ordering unverified; run ids: $candidate_ids"
               fi
               ;;
           esac
         fi
+        selected_run_active=0
+        [ "$(fm_nm_run_status_class "$selected_status")" = live ] && selected_run_active=1
         if [ -n "$selected_detail" ]; then
           RUN_OUT=$selected_detail
         else
           RUN_OUT=$(fm_nm_run_checked "$WT" "$NM_TIMEOUT" axi status --run "$selected_id") \
-            || emit unknown run-step "selected run unreadable; run ids: $candidate_ids"
+            || emit_unverified_run_step "selected run unreadable; run ids: $candidate_ids" "$selected_run_active"
         fi
         if [ "$(strip_quotes "$(nm_field id)")" != "$selected_id" ] \
           || [ "$(strip_quotes "$(nm_field branch)")" != "$CREW_BRANCH" ]; then
-          emit unknown run-step "selected run unavailable or mismatched; run ids: $candidate_ids"
+          emit_unverified_run_step "selected run unavailable or mismatched; run ids: $candidate_ids" "$selected_run_active"
         fi
         case "$(strip_quotes "$(nm_field status)")" in
           pending|running|fixing|ci|awaiting_approval|fix_review|completed|failed|cancelled) ;;
-          *) emit unknown run-step "selected run status unverified; run ids: $candidate_ids" ;;
+          *) emit_unverified_run_step "selected run status unverified; run ids: $candidate_ids" "$selected_run_active" ;;
         esac
         if fm_nm_run_is_active "$RUN_OUT"; then current_class=live; else current_class=terminal; fi
         if [ "$(fm_nm_run_status_class "$selected_status")" != "$current_class" ]; then
-          emit unknown run-step "selected run status disagrees with inventory; run ids: $candidate_ids"
+          emit_unverified_run_step "selected run status disagrees with inventory; run ids: $candidate_ids" "$selected_run_active"
         fi
         if nm_run_head_matches_worktree || fm_nm_run_is_pipeline_owned_active "$RUN_OUT" \
           || { fm_nm_run_is_executing "$RUN_OUT" && ! nm_daemon_answered_down; }; then
@@ -1236,9 +1324,10 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
             HAVE_RUN=1
             if ! fm_nm_run_is_parked "$RUN_OUT" && nm_daemon_answered_down; then
               RUN_DEAD_DAEMON="no-mistakes daemon unreachable; last run record $(strip_quotes "$(nm_field status)") - unverified"
+              RUN_DEAD_INSTRUMENT=1
             fi
           else
-            emit unknown run-step "selected run code identity unverified; run ids: $candidate_ids"
+            emit_unverified_run_step "selected run code identity unverified; run ids: $candidate_ids" "$selected_run_active"
           fi
         fi
         SELECTED_RUN_ID=$selected_id
@@ -1265,11 +1354,11 @@ if [ "$KIND" = ship ] && [ -n "$CREW_BRANCH" ] && command -v no-mistakes >/dev/n
         ledger_status=$(fm_nm_runs_status_for_worktree "$WT" "$CREW_BRANCH" "$RUNS_LIST")
         if fm_nm_run_is_active "$RUN_OUT"; then
           if [ "$(fm_nm_run_status_class "$ledger_status")" = terminal ]; then
-            emit unknown run-step "run records disagree; run ids: $(strip_quotes "$(nm_field id)"), competing identity unavailable"
+            emit_unverified_run_step "run records disagree; run ids: $(strip_quotes "$(nm_field id)"), competing identity unavailable"
           fi
         else
           if [ "$(fm_nm_run_status_class "$ledger_status")" = live ]; then
-            emit unknown run-step "replacement run identity unavailable; run ids: $(strip_quotes "$(nm_field id)"), replacement unavailable"
+            emit_unverified_run_step "replacement run identity unavailable; run ids: $(strip_quotes "$(nm_field id)"), replacement unavailable" 1
           elif [ -n "$ledger_status" ] \
             && [ "$ledger_status" != "$(strip_quotes "$(nm_field status)")" ] \
             && [ "$ledger_status" != "$(strip_quotes "$(nm_field outcome)")" ]; then
@@ -1331,6 +1420,7 @@ if [ "$HAVE_RUN" = 1 ]; then
         if nm_daemon_probe_down; then
           RUN_STATE=unknown
           RUN_DETAIL="no-mistakes daemon unreachable; last ledger record failed - unverified"
+          RUN_DEAD_INSTRUMENT=1
         else
           RUN_STATE=failed; RUN_DETAIL="run failed"
         fi ;;
@@ -1554,15 +1644,19 @@ if [ "$HAVE_RUN" = 1 ]; then
           ;;
       esac
     fi
-    case "$NEWEST_STATUS" in
-      '') ;;
-      *)
-        [ "$NEWEST_ROW_AGREES" = 1 ] || emit unknown run-step \
-          "the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
-        ;;
-    esac
+    if [ -n "$NEWEST_STATUS" ] && [ "$NEWEST_ROW_AGREES" != 1 ]; then
+      UNBOUND_DETAIL="the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
+      if [ "$NEWEST_STATUS" = completed ] && [ "$LOG_VERB" = done ]; then
+        emit_unverified_run_step "$UNBOUND_DETAIL"
+      else
+        emit unknown run-step "$UNBOUND_DETAIL"
+      fi
+    fi
   fi
 
+  if [ "$RUN_STATE" = unknown ] && [ "$RUN_DEAD_INSTRUMENT" = 1 ]; then
+    emit_finished_terminal "$(crew_busy_verdict "$BACKEND_TARGET")" "$RUN_DETAIL"
+  fi
   emit_run "$RUN_STATE" "$RUN_DETAIL" "$TERMINAL_PR"
 fi
 
@@ -1628,18 +1722,22 @@ fi
 
 # Secondmates idle on their own watcher (idle pane = healthy), so the busy
 # state is not meaningful for them; read their state from the status log only.
-# Only an exact busy verdict reports working here, and only an exact idle
-# verdict permits the status-log fallback below. Missing, malformed, stale, or
-# unverified semantic state remains unknown.
+# Only an exact busy verdict reports working here. An idle verdict, or a quiet
+# verdict whose finished decision proves a terminal journal, permits the
+# status-log fallback below; Codex's done path keeps its own named-head gate and
+# resumed-work check while its failed verdict uses the same finished decision.
+# Missing, malformed, stale, or unverified semantic state otherwise remains
+# unknown.
 if [ "$KIND" != secondmate ]; then
   BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;
     *)
-      # Opt-in (config/done-head-latch, docs/configuration.md): without it the
-      # unknown pane verdict stops here, exactly as before.
-      if [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/done-head-latch" ]; then
+      if [ "$BUSY_VERDICT" = "unknown codex-unverified" ]; then
+        if [ "$(crew_finished_terminal "$LOG" "$KIND" "$BUSY_VERDICT")" = failed ]; then
+          emit failed status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
+        fi
         # Codex is unclassified by design (bin/fm-busy-lib.sh's Codex
         # negotiation), so its pane can never read idle. A ship done: needs no
         # pane verdict: the named-head gate proves it on its own and latches a
@@ -1648,10 +1746,8 @@ if [ "$KIND" != secondmate ]; then
         # The pane cannot show a worker that resumed after done:, so the claim
         # is judged only while the worktree is clean and the done: line is
         # still the log's last line; otherwise nothing is gated or latched.
-        if [ "$BUSY_VERDICT" = "unknown codex-unverified" ] \
-          && fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
-          if [ -n "$(git -C "$WT" status --porcelain 2>/dev/null)" ] \
-            || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
+        if fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE"; then
+          if crew_codex_resumed_after_done; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
           if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
@@ -1659,6 +1755,8 @@ if [ "$KIND" != secondmate ]; then
           fi
           emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"
         fi
+      else
+        emit_finished_terminal "$BUSY_VERDICT" "harness state unavailable ($BUSY_VERDICT)"
       fi
       emit unknown pane "harness state unavailable ($BUSY_VERDICT)"
       ;;

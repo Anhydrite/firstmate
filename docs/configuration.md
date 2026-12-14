@@ -845,17 +845,6 @@ With it present, the watcher's native push path checks that a surviving task rec
 A live task's window still alarms.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
-## Codex done head latch (config/done-head-latch)
-
-The optional local, gitignored `config/done-head-latch` presence flag opts this home into letting a finished Codex ship reach the named-head done gate.
-It is off by default: with the file absent, a Codex pane, which is unverified by design, keeps reading unknown and `bin/fm-crew-state.sh` records nothing, as before.
-With it present, when the pane verdict is `unknown codex-unverified` and the worker's current status line is a ship `done:`, the reading runs the same named-head gate an idle pane runs: an accepted claim reads done from the status log, names the unverified pane, and latches a local-only lane's landing head, while a refused claim stays unknown and carries the refusal reason.
-Because the Codex pane cannot show whether the worker resumed after its `done:`, the gate runs only while the worker's worktree is clean and the `done:` line is still the status log's last line.
-A dirty tree or a newer status line keeps the pane reading unknown with the reason `work resumed after done`, runs no gate, and latches nothing.
-The residual: a worker that is only thinking, without touching files or writing a status line, is indistinguishable from a finished one.
-Every other line, an unreadable endpoint, and every other harness are unchanged.
-The flag is a home-local preference and is not inherited by secondmate homes.
-
 ## Process-event publish once (config/procevent-publish-once)
 
 The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
@@ -3777,21 +3766,6 @@ The two read files use different parsing rules:
 - In `config/voice-read-deny`, every line that is neither blank nor a `#` comment adds one substring.
 
 `FM_VOICE_RELAY` and `FM_VOICE_PYTHON` belong to the laptop rather than to a home, so they have no config file: `bin/fm-voice-client.py` requires the relay path as a flag or that variable and carries no default path.
-
-## Finished-and-parked stale alarm bound (config/finished-parked-stale-bound)
-
-The optional local, gitignored `config/finished-parked-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a lane that is finished and parked.
-It is off by default: with the file absent, every redraw of a finished lane's idle pane is a new pane hash and re-alarms the same finished record, exactly as before.
-With it present, `bin/fm-watch.sh` alarms once per finished record and logs each later redraw of that same record to the triage log as parked.
-The bound applies only when all of these hold, and the triage log names whichever signal refused it:
-
-- the worker's own latest status record is a `done:` verdict, or a `failed:` one that the status log alone confirms, and `bin/fm-crew-state.sh` agrees;
-- the busy-state verdict (`bin/fm-busy-lib.sh`) is an exact idle;
-- the status log holds no open decision or blocker;
-- the pane shows no blocking background-work dialog.
-
-Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
-The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Heartbeat progress sweep (config/progress-sweep)
 
