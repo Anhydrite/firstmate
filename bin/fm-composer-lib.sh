@@ -441,21 +441,25 @@ fm_composer_strip_ghost() {
 }
 
 
-# --- Delivery-only rendered busy footers (backend-agnostic) -------------------
+# --- Rendered busy footers and occupation turn signatures (backend-agnostic) --
 #
 # These live here, in the ONE shared composer/delivery owner, rather than in any
-# single backend adapter, because every backend needs them for the SAME job:
-# proving a submitted Enter actually landed. Keeping them in bin/fm-tmux-lib.sh
-# made cursor's signature reachable only from tmux, even though herdr, zellij,
-# cmux, orca, and tern run the same harnesses and face the same acknowledgement
-# problem.
+# single backend adapter, because every backend needs them for the SAME jobs:
+# proving a submitted Enter actually landed and reading the harness's own
+# declared live-turn row for the progress sweep's occupation sensor. Keeping
+# them in bin/fm-tmux-lib.sh made cursor's signature reachable only from tmux,
+# even though herdr, zellij, cmux, orca, and tern run the same harnesses and
+# face the same acknowledgement problem.
 #
-# This is a DELIVERY guard, deliberately NOT a worker-state source. The semantic
-# busy contract - what firstmate records and supervises on - is owned by
-# bin/fm-busy-lib.sh, which forbids classifying a harness from rendered text.
-# Matching a footer to confirm a keystroke landed is a different question from
-# asking what a worker is doing, and the two must not be conflated.
-# Delivery-only rendered busy footers per harness. claude/codex: "esc to
+# fm_busy_turn_regex below is the one per-harness declaration used by both
+# roles, always harness-scoped so a supplied harness never borrows another
+# harness's signature. These rendered signatures are deliberately NOT the
+# semantic worker-state contract owned by bin/fm-busy-lib.sh, which forbids
+# classifying a harness from rendered text; the occupation sensor uses them
+# only as one turn proof alongside the endpoint's liveness and the composer
+# verdict, never in place of that contract.
+# Rendered busy footers per harness (delivery guards and occupation turn
+# signatures). claude/codex: "esc to
 # interrupt"; opencode: "esc interrupt"; pi: "Working..."; omp: "Working…"; grok: "Ctrl+c:cancel"; agy: "esc to cancel";
 # devin: "esc twice to interrupt" and its "❭ Guide Devin while it works" working composer;
 # cortex: "(esc to interrupt)" on its spinner row and "Type to queue message..." in its working composer;
@@ -503,8 +507,9 @@ FM_DELIVERY_CORTEX_BUSY_REGEX_DEFAULT='\(esc to interrupt\)|Type to queue messag
 # Command Code 1.74.1 renders one status row while a turn runs, for example
 # ` ○ Contemplificating…  esc to interrupt • 2s • ↓ 41`: the `esc to interrupt`
 # token and the bullet-framed elapsed cell are independent delivery signals, and
-# the idle footer carries neither. Delivery guard only; recorded worker state
-# comes from the commandcode-mod writer in bin/fm-busy-lib.sh.
+# the idle footer carries neither. Delivery guard and occupation turn
+# signature; recorded worker state comes from the commandcode-mod writer in
+# bin/fm-busy-lib.sh.
 FM_DELIVERY_COMMANDCODE_BUSY_REGEX_DEFAULT='esc to interrupt|•[[:space:]]+[0-9]+[smh]([[:space:]]+[0-9]+[smh])*[[:space:]]+•'
 FM_DELIVERY_CODEX_BUSY_REGEX_DEFAULT='esc to interrupt'
 FM_DELIVERY_OPENCODE_BUSY_REGEX_DEFAULT='esc interrupt'
@@ -531,26 +536,26 @@ FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT='Ctrl\+c:cancel'
 # same version rendered both `Working` and `Running` beside its braille spinner
 # in two consecutive turns, while `ctrl+c to stop` was present for the whole
 # turn and absent the instant it ended (verified live, 2026.08.11-e8db854).
-# This is a DELIVERY guard only - it acknowledges a submit and gates away-mode
-# injection. Cursor's recorded worker state comes from its transcript fold in
-# bin/fm-busy-lib.sh, never from this row.
+# This is a delivery guard and occupation turn signature - it acknowledges a
+# submit and gates away-mode injection. Cursor's recorded worker state comes
+# from its transcript fold in bin/fm-busy-lib.sh, never from this row.
 FM_DELIVERY_CURSOR_BUSY_REGEX_DEFAULT='ctrl\+c to stop'
 # agy (Antigravity CLI) renders a pinned status row while a turn runs: the
 # `esc to cancel` token on the left and the model cell on the right (verified
 # live, agy 1.2.0; the idle row shows `? for shortcuts` instead). The
 # `Generating...` spinner word beside it is a free-floating output line and is
 # deliberately not matched, so echoed worker output cannot fake an
-# acknowledgement. Delivery guard only; recorded worker state comes from the
-# agy-regex fold in bin/fm-busy-lib.sh.
+# acknowledgement. Delivery guard and occupation turn signature; recorded
+# worker state comes from the agy-regex fold in bin/fm-busy-lib.sh.
 FM_DELIVERY_AGY_BUSY_REGEX_DEFAULT='esc[[:space:]]+to[[:space:]]+cancel'
 # polytoken renders a live elapsed row above its composer separators while a
 # turn runs - ` Running for 11.12s`, with a leading space and an unanchored
 # tail of border furniture (verified live, 0.8.19; the turn-end rows are
 # `Completed in <t>`, `Errored after <t>`, and `Canceled after <t>`, all
-# deliberately distinct from the busy token). Delivery guard only; recorded
-# worker state comes from the polytoken-hook fold in bin/fm-busy-lib.sh, and
-# echoed worker output naming the token can fake only this acknowledgement,
-# never a busy-state verdict.
+# deliberately distinct from the busy token). Delivery guard and occupation
+# turn signature; recorded worker state comes from the polytoken-hook fold in
+# bin/fm-busy-lib.sh, and echoed worker output naming the token can fake only
+# this acknowledgement, never that recorded busy-state verdict.
 # It is deliberately not part of the harness-less union above, so a pane with
 # no recorded harness never reads it as busy.
 FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT='^[[:space:]]*Running for [0-9]+([.][0-9]+)?s'
@@ -561,9 +566,9 @@ FM_DELIVERY_POLYTOKEN_BUSY_REGEX_DEFAULT='^[[:space:]]*Running for [0-9]+([.][0-
 # harness-named `Kiro is working` literal is matched rather than the bare
 # `esc to cancel` token kiro also renders in its tool-call region and shares with
 # agy, so echoed worker output cannot fake an acknowledgement. Delivery guard
-# only; recorded worker state comes from the kiro-hook record in
-# bin/fm-busy-lib.sh, which never consults this footer. The match is anchored to
-# the footer row (`›` glyph first), so prose that merely names the phrase, such
+# and occupation turn signature; recorded worker state comes from the kiro-hook
+# record in bin/fm-busy-lib.sh, which never consults this footer. The match is
+# anchored to the footer row (`›` glyph first), so prose that merely names the phrase, such
 # as a grep of these docs in another harness's pane, is never read as busy.
 FM_DELIVERY_KIRO_BUSY_REGEX_DEFAULT='^[[:space:]]*›[[:space:]]+Kiro is working'
 FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT='^[[:space:]]*(🌑|🌒|🌓|🌔|🌕|🌖|🌗|🌘)[[:space:]]+·[[:space:]]+'
@@ -574,10 +579,14 @@ FM_DELIVERY_KIMI_BUSY_REGEX_DEFAULT='^[[:space:]]*(🌑|🌒|🌓|🌔|🌕|🌖
 # 3.2.0). `Esc/Ctrl+C to interrupt` is the harness's own wording and no idle
 # surface carries it, so the token is delivery-safe; the trailing elapsed cell
 # and spinner frame rotate and are deliberately not matched. Delivery guard
-# only: recorded worker state comes from bin/fm-busy-lib.sh, which reads the
-# composer verdict for vibe because the CLI publishes no hook or event stream.
+# and occupation turn signature: recorded worker state comes from
+# bin/fm-busy-lib.sh, which reads the composer verdict for vibe because the CLI
+# publishes no hook or event stream.
 FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT='Esc/Ctrl\+C to interrupt'
 
+# The one per-harness turn signature declaration, shared by the delivery guard
+# (fm_busy_lines_match) and the progress sweep's occupation sensor. A supplied
+# harness with no registered signature fails rather than borrowing another's.
 fm_busy_turn_regex() {  # [harness] -> the declared turn signature on stdout
   local harness=${1:-}
   if [ -n "${FM_BUSY_REGEX:-}" ]; then

@@ -8,7 +8,8 @@
 # (bin/fm-watch.sh) turns each orphan into a `check: progress-orphan` wake in a
 # home with the opt-in config/progress-sweep flag.
 #
-# It is a pure read of structured state only, and never parses prose:
+# It performs only reads: structured state and, for the occupation sensor, the
+# session's own captured rendering. It never parses worker prose:
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
 #     (state, kind, repo, blocked, held, hold_kind - never a title or body);
 #   - state/<id>.meta (kind, yolo, remote_host, the recorded endpoint);
@@ -39,10 +40,11 @@
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   plain hold for a dated hold with no kind)
 #   paused          the status log's current declared paused: wait - unless
-#                   bin/fm-crew-state.sh reports a parked ask-user gate, or
-#                   the wait's declared deadline has passed, or the wait is
-#                   undated and older than FM_PAUSE_UNDATED_MAX_SECS, in which
-#                   case the occupation sensor decides
+#                   bin/fm-crew-state.sh reports a parked ask-user gate (which
+#                   yields stopped-awaiting-authority), or the wait's declared
+#                   deadline has passed, or the wait is undated and older than
+#                   FM_PAUSE_UNDATED_MAX_SECS, in which case the occupation
+#                   sensor decides
 #   captain-held    the status log's verified captain-held transfer
 #   grace           under FM_PROGRESS_GRACE_SECS (default 600) since the newest
 #                   of the status log, the task record, or a steering-inbox
