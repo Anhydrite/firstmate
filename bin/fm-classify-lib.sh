@@ -2928,7 +2928,9 @@ FM_RUN_ACTIVITY_RECENT='step activity: recent'
 crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
   local id=$1 line=${2-} state src rest part human='' run=''
   [ -n "$id" ] || return 1
-  [ -n "$line" ] || line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  if [ "$#" -lt 2 ]; then
+    line=$("$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || true
+  fi
   case "$line" in state:*) ;; *) return 1 ;; esac
   state=${line#state: }; state=${state%% *}
   [ "$state" = parked ] || return 1
@@ -2953,11 +2955,14 @@ crew_gate_awaits_human_decision() {  # <id> [state-line] -> <run-id> on stdout
 # `nm-<run>-<step>` key the brief mandates for a gate escalation, and the
 # checksum is the FM_GATE_FINDINGS_CHECKSUM_PREFIX component. A verdict naming no
 # step or no checksum cannot key a once-per-gate notice, so it fails.
-# Same cost and caveat as crew_absorb_class: one fm-crew-state.sh read.
-crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<checksum>"
-  local id=$1 line run step='' checksum='' rest part
+# Same cost and caveat as crew_absorb_class: one fm-crew-state.sh read, unless
+# the caller already read the verdict and passes it as <state-line>.
+crew_parked_human_gate() {  # <id> <read-budget-seconds> [state-line] -> "<run>\t<step>\t<checksum>"
+  local id=$1 line=${3-} run step='' checksum='' rest part
   [ -n "$id" ] || return 1
-  line=$(fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
+  if [ "$#" -lt 3 ]; then
+    line=$(fm_run_timed "$2" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
+  fi
   [ -n "$line" ] || return 1
   run=$(crew_gate_awaits_human_decision "$id" "$line") || return 1
   rest="$line · "

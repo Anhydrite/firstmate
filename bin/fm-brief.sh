@@ -134,7 +134,10 @@
 # declared-external-wait verb (FM_CLASSIFY_PAUSED_VERB, default "paused") from
 # "blocked:": pause for a known wait expected to clear on its own, including
 # the worker's own background work, pipeline or long command; blocked when
-# firstmate must act. The first-sight alert remains; repeats use the long cadence.
+# firstmate must act. That pause never covers a no-mistakes ask-user gate, whose
+# answer a human owes: it is a decision wait declared as
+# `needs-decision [key=nm-<run>-<step>]`, never a pause over the drive call.
+# The first-sight alert remains; repeats use the long cadence.
 # The same block forbids a worker's own shell wait loop (a repeated sleep plus a
 # status or inbox re-read inside one turn) and requires the one status line with
 # its recheck time, the job in the background, and the turn ended: a looped wait
