@@ -994,6 +994,87 @@ test_wedge_threshold_armed_home_defers_without_recency() {
   pass "with config/wedge-defer-validating armed an executing run reporting no recency is still deferred, as it was before"
 }
 
+# A lane whose pane renders a probe-only harness's live-turn row: Vibe, Grok,
+# Rovo, and AGY publish no semantic turn lifecycle, so the busy verdict comes
+# from the captured tail (bin/fm-busy-lib.sh's <harness>-regex arm), exactly as
+# the progress sweep's occupation sensor reads it. The spawn record is aged past
+# BUSY_TURN_MAX_SECS so busy_turn_bound_check owns the pane and hands it to the
+# wedge timer - the population a probe-only harness reaches with no
+# completed-turn evidence left to age.
+probe_busy_fixture() {  # <name> <harness> <busy-row>
+  local name=$1 harness=$2 row=$3 dir state window key text
+  window="test:fm-wedge"
+  dir=$(wedge_threshold_fixture "$name" 'working: running the long suite' 0)
+  state="$dir/state"
+  text=$(printf 'building the whole assembly\n%s' "$row")
+  printf '%s' "$text" > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=%s\nbackend=tmux\n' "$window" "$harness" > "$state/wedge.meta"
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text "$text")" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  printf '%s' "$(hash_text "$text")" > "$state/.stale-$key"
+  set_mtime "$(( $(date +%s) - 2000 ))" "$state/wedge.meta"
+  printf '%s\n' "$dir"
+}
+
+# Reported incident: a worker showed its command row ticking while the busy
+# probe read the live turn ("busy vibe-regex"), and the watcher still
+# wedge-escalated because a probe-only harness has no completed-turn record to
+# age, so its spawn record is always past the busy bound and every such pane
+# reaches the wedge ladder. The ladder now re-reads the probe and absorbs the
+# escalation while the probe keeps proving a turn.
+test_wedge_threshold_defers_to_a_busy_probe_verdict() {
+  local spec name harness row dir state fakebin out capture window key n
+  window="test:fm-wedge"; key=$(watch_window_key "$window")
+  for spec in \
+    'vibe|vibe|⠹ Running command… (6m0s Esc/Ctrl+C to interrupt)' \
+    'grok|grok|Ctrl+c:cancel'; do
+    name=${spec%%|*}; spec=${spec#*|}; harness=${spec%%|*}; row=${spec#*|}
+    dir=$(probe_busy_fixture "probe-busy-$name" "$harness" "$row")
+    state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    n=1
+    while [ "$n" -le 3 ]; do
+      FM_TEST_PANE_COMMAND="$harness" FM_BUSY_TURN_MAX_SECS=1800 \
+        wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" \
+          'state: working · source: pane · busy' absorb \
+        || fail "a $name pane the probe reports busy wedge-escalated at threshold $n: $(cat "$out")"
+      n=$((n + 1))
+    done
+    [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] \
+      || fail "a $name pane the probe reports busy queued a stale wake: $(cat "$state/.wake-queue")"
+    grep -F 'possible wedge' "$out" >/dev/null \
+      && fail "a $name pane the probe reports busy was reported as a possible wedge: $(cat "$out")"
+    [ ! -e "$state/.wedge-escalations-$key" ] \
+      || fail "a $name pane the probe reports busy counted $(cat "$state/.wedge-escalations-$key") wedge escalation(s)"
+  done
+  pass "a pane whose probe verdict is busy is absorbed instead of wedge-escalated"
+}
+
+# The deferral is bounded, not a cancellation: once the probe has reported a
+# turn for longer than BUSY_TURN_MAX_SECS the same pane escalates on the
+# unchanged schedule, wording and counter, so a hung foreground call the busy
+# row hides forever still reaches firstmate.
+test_wedge_threshold_escalates_a_busy_probe_verdict_past_the_bound() {
+  local dir state fakebin out capture window key n
+  window="test:fm-wedge"; key=$(watch_window_key "$window")
+  dir=$(probe_busy_fixture probe-busy-over-bound vibe '⠹ Running command… (6m0s Esc/Ctrl+C to interrupt)')
+  state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+  : > "$state/.probe-busy-since-$key"
+  set_mtime "$(( $(date +%s) - 2000 ))" "$state/.probe-busy-since-$key"
+  n=1
+  while [ "$n" -le 2 ]; do
+    FM_TEST_PANE_COMMAND=vibe FM_BUSY_TURN_MAX_SECS=1800 \
+      wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" \
+        'state: working · source: pane · busy' exit \
+      || fail "a busy pane still escalating past the bound stopped escalating at threshold $n: $(cat "$out")"
+    ack_stopped_cycle "$state" || fail "could not acknowledge busy-over-bound escalation $n"
+    grep -F "possible wedge, escalation $n" "$out" >/dev/null \
+      || fail "a busy pane past the bound did not reach escalation $n: $(cat "$out")"
+    n=$((n + 1))
+  done
+  pass "a busy probe verdict past BUSY_TURN_MAX_SECS escalates exactly as before"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -1012,4 +1093,6 @@ fm_test_run \
   test_wedge_defer_refuses_a_half_filled_wait_record \
   test_wedge_threshold_defers_to_a_recently_active_validation_run \
   test_wedge_threshold_escalates_without_recent_activity \
-  test_wedge_threshold_armed_home_defers_without_recency
+  test_wedge_threshold_armed_home_defers_without_recency \
+  test_wedge_threshold_defers_to_a_busy_probe_verdict \
+  test_wedge_threshold_escalates_a_busy_probe_verdict_past_the_bound

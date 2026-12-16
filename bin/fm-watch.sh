@@ -120,7 +120,11 @@
 #                          At escalation time a T3 Code thread whose shared
 #                          classification still reads running resets the timer
 #                          while its latest turn boundary is under
-#                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
+#                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running),
+#                          and so does a Vibe, Grok, Rovo, or AGY pane whose
+#                          rendered tail still proves a live turn
+#                          (wedge_defer_probe_busy), each bounded by that same
+#                          BUSY_TURN_MAX_SECS.
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
@@ -2353,7 +2357,9 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # because its deferral restarts the idle timer. A T3 Code window gets one more
 # consult after that (wedge_defer_t3code_running): its transcript can stay
 # byte-identical through a long tool call, so the shared thread classification
-# is rechecked before active work is reported as a wedge. The opt-in operator
+# is rechecked before active work is reported as a wedge, and the four
+# probe-only harnesses get the same treatment from a fresh rendered capture
+# (wedge_defer_probe_busy). The opt-in operator
 # guard consult (wedge_guard_evidence) runs after all of these, so a dead or
 # missing endpoint is never deferred by a guard, and a home without
 # config/wedge-evidence-guards never reaches it. An opted-in foreground Pi
@@ -2474,6 +2480,9 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
           return 0
         fi
         if wedge_defer_t3code_running "$win" "$since_file" "$label" "$age"; then
+          return 0
+        fi
+        if wedge_defer_probe_busy "$win" "$since_file" "$label" "$age" "$task"; then
           return 0
         fi
         guard_note=''
@@ -2635,6 +2644,61 @@ wedge_defer_t3code_running() {  # <window> <since-file> <triage-label> <idle-age
   clear_write_tracking "$(window_key "$win")"
   date +%s > "$since_file"
   triage_log "absorbed $label (T3 session still running, turn ${turn_age}s, idle ${age}s), timer reset: $win"
+  return 0
+}
+
+# wedge_defer_probe_busy: the rendered-probe consult of the wedge ladder, the
+# sibling of the T3 consult above for the four harnesses whose ONLY busy proof
+# is the pane's own rendered row - Vibe, Grok, Rovo, and AGY publish no semantic
+# turn lifecycle, so bin/fm-busy-lib.sh's <harness>-regex arms are their busy
+# proof, and that is the verdict the progress sweep's occupation sensor reads.
+# That row is the harness itself saying a turn is executing, so a pane the
+# probe still proves busy is running a turn rather than wedged.
+# The ladder can still arrive here holding such a pane, because a probe-only
+# harness has no completed-turn evidence to age: busy_turn_bound_check routes a
+# busy pane here once the spawn record is past BUSY_TURN_MAX_SECS, which any
+# long-lived session is, and one dropped busy row in a single capture is enough
+# to send it down the plain stale path. So the probe is re-read HERE, at the one
+# moment it decides anything, from a fresh capture, through that harness's own
+# arm of the shared contract rather than through a stored record: these four
+# have no semantic writer, so a record can only be the unproven fm-spawn seed,
+# which is not live-turn evidence. Only the arm itself matching defers, and the
+# consult is gated on the four harnesses first, so a pane whose busy proof is
+# idle, unknown, missing, malformed, or semantic keeps the unchanged escalation
+# and spends no capture here - this can never hide a real wedge.
+# The deferral is bounded exactly as its neighbours are: a
+# .probe-busy-since-<key> marker ages the chain, so the pane is absorbed only
+# while a busy verdict has been observed here for less than
+# BUSY_TURN_MAX_SECS, and past that bound the escalation fires as it does
+# today. The marker is dropped as soon as the probe stops proving a turn.
+# The idle timer restarts, and the escalation counter and the semantic busy
+# state are left alone - this is a deferral, not an episode end.
+# Returns 0 when it has handled the window, 1 to escalate on the unchanged path.
+wedge_defer_probe_busy() {  # <window> <since-file> <triage-label> <idle-age> <task>
+  local win=$1 since_file=$2 label=$3 age=$4 task=${5-} meta key pbpf harness busy_age
+  key=$(window_key "$win")
+  pbpf="$STATE/.probe-busy-since-$key"
+  [ -n "$task" ] || return 1
+  meta="$STATE/$task.meta"
+  [ -f "$meta" ] || return 1
+  harness=$(window_meta_values "$meta" harness)
+  case "$harness" in
+    vibe|grok*|rovo*|agy) ;;
+    *) return 1 ;;
+  esac
+  watcher_capture "$(window_backend "$win")" "$win" 40 "$(window_label "$win")" || return 1
+  case "$harness" in
+    vibe) printf '%s' "$WATCHER_CAPTURE" | fm_busy_vibe_tail_busy ;;
+    grok*) printf '%s' "$WATCHER_CAPTURE" | fm_busy_grok_tail_busy ;;
+    rovo*) printf '%s' "$WATCHER_CAPTURE" | fm_busy_rovo_tail_busy ;;
+    agy) printf '%s' "$WATCHER_CAPTURE" | fm_busy_agy_tail_busy ;;
+  esac || { fm_rm_present "$pbpf"; return 1; }
+  [ -e "$pbpf" ] || date +%s > "$pbpf"
+  busy_age=$(age_of "$pbpf")
+  [ "$busy_age" -lt "$BUSY_TURN_MAX_SECS" ] || return 1
+  clear_write_tracking "$key"
+  date +%s > "$since_file"
+  triage_log "absorbed $label (probe reports $harness-regex busy, busy for ${busy_age}s, idle ${age}s), timer reset: $win"
   return 0
 }
 
