@@ -29,13 +29,25 @@ reap() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
 
 # A fake tmux that reports FM_FAKE_LIVE_PANES (space-separated %ids) as the
 # only live panes, FM_FAKE_WINDOWS (space-separated names) as every session's
-# windows, and FM_FAKE_PANE_CMD as each pane's current command; and a canned
-# crew-state that answers FM_FAKE_CREW_STATE_<id>.
+# windows, FM_FAKE_PANE_CMD as each pane's current command, and
+# FM_FAKE_SCREEN_<pane> as each pane's captured screen (the occupation sensor
+# reads that rendering, so a case sets the screen it wants the sensor to see);
+# and a canned crew-state that answers FM_FAKE_CREW_STATE_<id>.
 make_fakebin() {  # <dir>
   local fb="$1/fakebin"
   mkdir -p "$fb"
   cat > "$fb/tmux" <<'SH'
 #!/usr/bin/env bash
+# The pane target of a -t flag, turned into an environment-variable suffix so
+# each fixture pane can carry its own current command and captured screen.
+pane_key() {
+  local target= prev=
+  for arg in "$@"; do
+    [ "$prev" = -t ] && target=$arg
+    prev=$arg
+  done
+  printf '%s' "$target" | tr -c 'A-Za-z0-9' '_'
+}
 case "${1:-}" in
   list-panes)
     for p in ${FM_FAKE_LIVE_PANES:-}; do printf '%s\n' "$p"; done
@@ -49,9 +61,21 @@ case "${1:-}" in
     exit 0
     ;;
   display-message)
+    key=$(pane_key "$@")
     case "${*: -1}" in
-      '#{pane_current_command}') [ -n "${FM_FAKE_PANE_CMD:-}" ] && printf '%s\n' "$FM_FAKE_PANE_CMD" && exit 0 ;;
+      '#{cursor_y}') printf '%s\n' "${FM_FAKE_CURSOR_Y:-0}" && exit 0 ;;
+      '#{pane_current_command}')
+        var="FM_FAKE_PANE_CMD_$key"
+        cmd=${!var:-${FM_FAKE_PANE_CMD:-}}
+        [ -n "$cmd" ] && printf '%s\n' "$cmd" && exit 0
+        ;;
     esac
+    ;;
+  capture-pane)
+    var="FM_FAKE_SCREEN_$(pane_key "$@")"
+    [ -n "${!var:-}" ] || exit 1
+    printf '%s\n' "${!var}"
+    exit 0
     ;;
 esac
 exit 1
@@ -169,8 +193,8 @@ test_sweep_grace_and_live_worker_reasons() {
     "FM_FAKE_CREW_STATE_busy=state: working · source: pane · busy") || fail "sweep failed: $out"
   assert_equals "progressing grace" "$(row_of "$out" fresh)" "a just-written status event starts the grace window"
   assert_equals "progressing grace" "$(row_of "$out" answered)" "a just-sent firstmate answer starts the grace window"
-  assert_equals "progressing working" "$(row_of "$out" busy)" "a worker reported working is a typed reason"
-  pass "sweep: the grace window and a working worker are typed reasons"
+  assert_equals "orphan occupancy-unknown-agent-unreadable" "$(row_of "$out" busy)" "a working verdict the sensor cannot verify is a named unknown, never a silent typed reason"
+  pass "sweep: the grace window and a working verdict the sensor cannot verify"
 }
 
 test_sweep_finished_and_unanswered_live_workers() {
@@ -190,7 +214,7 @@ test_sweep_finished_and_unanswered_live_workers() {
   assert_equals "orphan ready-to-land" "$(row_of "$out" landable)" "finished work within merge authority is an orphan"
   assert_equals "orphan finished-needs-landing-call" "$(row_of "$out" approval)" "finished work needing the captain's word is an orphan until held"
   assert_equals "orphan terminal-needs-decision" "$(row_of "$out" asking)" "an unanswered decision past grace is an orphan"
-  assert_equals "progressing idle-watched" "$(row_of "$out" idle)" "a live idle worker whose working comes only from the status log is not working"
+  assert_equals "orphan occupancy-unknown-agent-unreadable" "$(row_of "$out" idle)" "a live worker whose working comes only from the status log is not working, and an unreadable endpoint names its unknown rather than reading rest"
   pass "sweep: finished and unanswered work with a live worker is orphaned"
 }
 
@@ -198,7 +222,7 @@ test_sweep_finished_and_unanswered_live_workers() {
 # leaves its pane behind. The pane existing is not the worker being alive: the
 # backend's agent-state probe (fm_backend_agent_state) reads a shell in the
 # foreground as dead, so the row is an orphan, while the same pane running a
-# harness agent stays idle-watched.
+# harness agent stays quiet under a named occupation refusal.
 test_sweep_worker_exited_to_shell_is_an_orphan() {
   local home out
   home=$(make_home pred-shell)
@@ -208,7 +232,7 @@ test_sweep_worker_exited_to_shell_is_an_orphan() {
   assert_equals "orphan worker-dead" "$(row_of "$out" exited)" "a worker that exited to its shell must stay an orphan though its pane exists"
   out=$(run_sweep "$home" FM_FAKE_WINDOWS=exited FM_FAKE_PANE_CMD=claude \
     "FM_FAKE_CREW_STATE_exited=state: working · source: status-log · reading") || fail "sweep failed: $out"
-  assert_equals "progressing idle-watched" "$(row_of "$out" exited)" "a live idle agent in the same pane is idle-watched"
+  assert_equals "orphan occupancy-unknown-capture-failed" "$(row_of "$out" exited)" "a live idle agent in the same pane is a named unknown, never read at rest from a screen this backend cannot capture"
   pass "sweep: a worker that exited to its shell is an orphan, not idle-watched"
 }
 
@@ -232,6 +256,11 @@ test_sweep_unreadable_endpoint_is_not_a_dead_worker() {
   age_anchors "$home" nowhere
   out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep failed: $out"
   assert_equals "orphan worker-dead" "$(row_of "$out" nowhere)" "a task record that names no endpoint is a dead worker, not an unreadable one"
+  add_inflight "$home" pausedflaky fm:pausedflaky "working [at=$OLD]: reading"
+  out=$(run_sweep "$home" FM_FAKE_INVENTORY_DOWN=1 \
+    "FM_FAKE_CREW_STATE_pausedflaky=state: working · source: pane · busy") || fail "sweep failed: $out"
+  assert_equals "progressing endpoint-unreadable" "$(row_of "$out" pausedflaky)" \
+    "a transient endpoint read failure on a sensor-decided row names endpoint-unreadable, not absence"
   pass "sweep: an unreadable endpoint is not reported as a dead worker"
 }
 
@@ -289,8 +318,167 @@ test_sweep_unanswered_or_stopped_work_is_an_orphan() {
   assert_equals "orphan terminal-blocked" "$(row_of "$out" walled)" "an open blocker behind a later working event is unanswered"
   assert_equals "orphan stopped-parked" "$(row_of "$out" gated)" "a worker parked at a gate is stopped"
   assert_equals "orphan stopped-failed" "$(row_of "$out" crashed)" "a worker whose run failed is stopped"
-  assert_equals "progressing idle-watched" "$(row_of "$out" answered)" "a question resolved by its own key no longer holds the row"
+  assert_equals "orphan occupancy-unknown-agent-unreadable" "$(row_of "$out" answered)" "a question resolved by its own key no longer holds the row"
   pass "sweep: unanswered keyed questions and stopped workers are orphans"
+}
+
+# A worker parked on a gate whose findings are owed a human decision must
+# surface even though it also declared a `paused:` wait for its own drive call:
+# the gate outranks the wait the worker declared itself, and the reason names
+# the gate's own key so the escalation can bind to it. A declared wait with no
+# such gate behind it stays a typed reason.
+test_sweep_parked_authority_gate_outranks_a_declared_wait() {
+  local home out
+  home=$(make_home pred-ask-user)
+  add_inflight "$home" gated %50 "working [at=$OLD]: validating"
+  printf '%s\n' "paused [wait=job] [at=$OLD]: no-mistakes drive call, until 12:10Z" >> "$home/state/gated.status"
+  age_anchors "$home" gated
+  add_inflight "$home" waiting %51 "paused [at=$OLD]: upstream CI queued for runners"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%50 %51" \
+    "FM_FAKE_CREW_STATE_gated=state: parked · source: run-step · parked at review: 5 finding(s) · ask-user: authority decision · run: run-42 · ask-user findings checksum: abc123" \
+    "FM_FAKE_CREW_STATE_waiting=state: working · source: pane · busy") || fail "sweep failed: $out"
+  assert_equals "orphan stopped-awaiting-authority:nm-run-42-review" "$(row_of "$out" gated)" \
+    "a parked ask-user gate must surface by its gate key even behind a later paused line"
+  assert_equals "progressing paused" "$(row_of "$out" waiting)" \
+    "a declared wait with no parked human-owed gate stays a typed reason"
+  pass "sweep: a parked ask-user gate outranks a declared wait and names its key"
+}
+
+# A parked gate owed a human must surface by its own key even when the status
+# log carries no declared wait at all: the gate key is read from the very
+# crew-state line the parked verdict came from.
+test_sweep_parked_state_gate_names_its_key() {
+  local home out
+  home=$(make_home pred-parked-key)
+  add_inflight "$home" parkedkey %52 "working [at=$OLD]: validating"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%52" \
+    "FM_FAKE_CREW_STATE_parkedkey=state: parked · source: run-step · parked at fix_review: 2 finding(s) · ask-user: authority decision · run: run-77 · ask-user findings checksum: def456") \
+    || fail "sweep failed: $out"
+  assert_equals "orphan stopped-awaiting-authority:nm-run-77-fix_review" "$(row_of "$out" parkedkey)" \
+    "a parked ask-user gate with no declared wait must name its own gate key"
+  pass "sweep: a parked state gate names its key without a declared wait"
+}
+
+# The worker contract declares an ask-user gate as `needs-decision [key=...]`,
+# never paused: that contract line must still surface the gate's own key rather
+# than a terminal reason.
+test_sweep_parked_gate_surfaces_from_contract_declaration() {
+  local home out
+  home=$(make_home pred-contract-gate)
+  add_inflight "$home" contract %53 \
+    "needs-decision [at=$OLD] [key=nm-run-42-review]"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%53" \
+    "FM_FAKE_CREW_STATE_contract=state: parked · source: run-step · parked at review: 5 finding(s) · ask-user: authority decision · run: run-42 · ask-user findings checksum: abc123") \
+    || fail "sweep failed: $out"
+  assert_equals "orphan stopped-awaiting-authority:nm-run-42-review" "$(row_of "$out" contract)" \
+    "a contract-compliant needs-decision gate must surface by its key"
+  pass "sweep: a contract-declared parked gate surfaces by its key"
+}
+
+# A live session whose pane no longer matches its declarations: the
+# occupation sensor reads whether a turn is really running on that session,
+# never what the worker declared. It reads the harness's own turn rendering
+# (Vibe's `Esc/Ctrl+C to interrupt` live-turn row over a bare `>` composer), so
+# a running turn is progress, a session at rest with open work surfaces by
+# name, finished work keeps its landing reason, and neither a bare shell window
+# nor an endpoint that does not answer is ever read as the home's session at
+# rest.
+test_sweep_occupation_sensor_reads_the_session_not_its_declarations() {
+  local home out
+  home=$(make_home pred-occupancy)
+  add_inflight "$home" inturn fm:inturn "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" noturn fm:noturn "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" shell fm:shell "working [at=$OLD]: supposedly running" harness=vibe
+  add_inflight "$home" finished fm:finished "done [at=$OLD]: ready to land" harness=vibe yolo=on
+  add_inflight "$home" gone fm:gone "working [at=$OLD]: supposedly running" harness=vibe
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS="inturn noturn shell finished" \
+    FM_FAKE_PANE_CMD_fm_inturn=vibe FM_FAKE_PANE_CMD_fm_noturn=vibe \
+    FM_FAKE_PANE_CMD_fm_shell=zsh FM_FAKE_PANE_CMD_fm_finished=vibe \
+    "FM_FAKE_SCREEN_fm_inturn=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN_fm_noturn=> " \
+    "FM_FAKE_SCREEN_fm_shell=$ " \
+    "FM_FAKE_SCREEN_fm_finished=> " \
+    "FM_FAKE_CREW_STATE_finished=state: done · source: run-step · checks green") || fail "sweep failed: $out"
+  assert_equals "progressing turn-running" "$(row_of "$out" inturn)" \
+    "a session with a turn actually running must stay silent"
+  assert_equals "orphan idle-no-turn" "$(row_of "$out" noturn)" \
+    "a live session at rest with open work must surface by name though its declaration says working"
+  assert_equals "orphan worker-dead" "$(row_of "$out" shell)" \
+    "a bare shell window must never be read as the home's session at rest"
+  assert_equals "orphan ready-to-land" "$(row_of "$out" finished)" \
+    "finished work keeps its landing reason and never an occupancy line"
+  assert_equals "orphan worker-dead" "$(row_of "$out" gone)" \
+    "an endpoint that does not answer is never read as a session at rest"
+  pass "sweep: the occupation sensor names a live session with no turn, and finished, shell, or absent sessions are never read as rest"
+}
+
+# A declared paused wait is a valid typed reason while its deadline is still
+# ahead: the sensor stays silent even though the session is at rest. Once that
+# deadline has passed, the session itself decides: a running turn is progress
+# and a proven rest with open work surfaces by name.
+test_sweep_occupation_sensor_decides_after_a_declared_wait_expires() {
+  local home out
+  home=$(make_home pred-occupancy-paused)
+  add_inflight "$home" pausefuture fm:pausefuture \
+    "paused [wait=job] [at=$OLD]: drive call, until 2999-01-01T00:00Z" harness=vibe
+  add_inflight "$home" pausepast fm:pausepast \
+    "paused [wait=job] [at=$OLD]: drive call, until 2020-01-01T00:00Z" harness=vibe
+  add_inflight "$home" pausepastbusy fm:pausepastbusy \
+    "paused [wait=job] [at=$OLD]: drive call, until 2020-01-01T00:00Z" harness=vibe
+  add_inflight "$home" pauseyoung fm:pauseyoung \
+    "paused [wait=job] [at=$OLD]: drive call" harness=vibe
+  add_inflight "$home" pauseundated fm:pauseundated \
+    "paused [wait=job] [at=1000000000]: drive call" harness=vibe
+  add_inflight "$home" pausemalformed fm:pausemalformed \
+    "paused [wait=job] [at=1000000000]: drive call, until 12:10Z" harness=vibe
+  out=$(run_sweep "$home" FM_FAKE_WINDOWS="pausefuture pausepast pausepastbusy pauseyoung pauseundated pausemalformed" \
+    FM_FAKE_PANE_CMD_fm_pausefuture=vibe FM_FAKE_PANE_CMD_fm_pausepast=vibe \
+    FM_FAKE_PANE_CMD_fm_pausepastbusy=vibe FM_FAKE_PANE_CMD_fm_pauseyoung=vibe \
+    FM_FAKE_PANE_CMD_fm_pauseundated=vibe FM_FAKE_PANE_CMD_fm_pausemalformed=vibe \
+    "FM_FAKE_SCREEN_fm_pausefuture=> " \
+    "FM_FAKE_SCREEN_fm_pausepast=> " \
+    "FM_FAKE_SCREEN_fm_pausepastbusy=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN_fm_pauseyoung=> " \
+    "FM_FAKE_SCREEN_fm_pauseundated=> " \
+    "FM_FAKE_SCREEN_fm_pausemalformed=> ") \
+    || fail "sweep failed: $out"
+  assert_equals "progressing paused" "$(row_of "$out" pausefuture)" \
+    "a declared wait whose deadline is still ahead stays a typed reason though the session is at rest"
+  assert_equals "orphan idle-no-turn" "$(row_of "$out" pausepast)" \
+    "an expired declared wait surfaces the proven-rest session by name"
+  assert_equals "progressing turn-running" "$(row_of "$out" pausepastbusy)" \
+    "a running turn outranks an expired declared wait"
+  assert_equals "progressing paused" "$(row_of "$out" pauseyoung)" \
+    "a young undated wait stays a typed reason"
+  assert_equals "orphan idle-no-turn" "$(row_of "$out" pauseundated)" \
+    "an undated wait older than the shared bound is decided by the sensor"
+  assert_equals "progressing paused" "$(row_of "$out" pausemalformed)" \
+    "a wait carrying an unparseable until token is never treated as an undated stale wait"
+  pass "sweep: a future or young declared wait stays silent and an expired or aged one is decided by the sensor"
+}
+
+# An expired or aged paused declaration has lost its value and falls through to
+# the shared grace, finished, and liveness checks instead of short-circuiting
+# into the sensor.
+test_sweep_paused_wait_falls_through_shared_checks() {
+  local home out
+  home=$(make_home pred-paused-shared)
+  add_inflight "$home" answered %55 "paused [wait=job] [at=$OLD]: waiting"
+  mkdir -p "$home/state/answered.inbox/handled"
+  : > "$home/state/answered.inbox/handled/1.msg"
+  add_inflight "$home" finishedwait %56 "paused [wait=job] [at=$OLD]: waiting, until 2020-01-01T00:00Z" yolo=on
+  add_inflight "$home" deadwait %57 "paused [wait=job] [at=$OLD]: waiting, until 2020-01-01T00:00Z"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%55 %56" \
+    "FM_FAKE_CREW_STATE_answered=state: parked · source: run-step · parked at review: 5 finding(s) · ask-user: authority decision · run: run-42 · ask-user findings checksum: abc123" \
+    "FM_FAKE_CREW_STATE_finishedwait=state: done · source: run-step · checks green") \
+    || fail "sweep failed: $out"
+  assert_equals "progressing grace" "$(row_of "$out" answered)" \
+    "an answered parked gate stays inside the grace window instead of waking"
+  assert_equals "orphan ready-to-land" "$(row_of "$out" finishedwait)" \
+    "an expired paused wait with finished work keeps its landing reason, never idle-no-turn"
+  assert_equals "orphan worker-dead" "$(row_of "$out" deadwait)" \
+    "an expired paused wait with a gone endpoint stays worker-dead"
+  pass "sweep: an expired paused wait falls through the shared checks"
 }
 
 test_sweep_queued_and_out_of_scope_rows() {
@@ -351,7 +539,7 @@ test_sweep_unquotes_numeric_and_boolean_ids() {
   axi "$home" add true "A boolean-looking id" --repo demo
   out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%60" \
     "FM_FAKE_CREW_STATE_2048=state: working · source: pane · busy") || fail "sweep failed: $out"
-  assert_equals "progressing working" "$(row_of "$out" 2048)" "a numeric id must find its own task record and working worker"
+  assert_equals "orphan occupancy-unknown-agent-unreadable" "$(row_of "$out" 2048)" "a numeric id must find its own task record and name its unverifiable session"
   assert_equals "orphan queued-ready" "$(row_of "$out" true)" "a boolean-looking Queued id must be reported by its real id"
   assert_not_contains "$out" '"' "no emitted id may keep its TOON quotes"
   pass "sweep: TOON-quoted numeric and boolean ids are read as their real ids"
@@ -361,13 +549,18 @@ seed_full_lanes() {  # <home> <lane-capacity-content>
   local i
   printf '%s\n' "$2" > "$1/config/lane-capacity"
   for i in 1 2 3; do
-    add_inflight "$1" "lane$i" "%5$i" "working [at=$OLD]: running"
+    add_inflight "$1" "lane$i" "fm:lane$i" "working [at=$OLD]: running" harness=vibe
   done
   axi "$1" add next-unit "Next unit" --repo demo
 }
 
 full_lane_env() {
-  printf '%s\n' "FM_FAKE_LIVE_PANES=%51 %52 %53" \
+  printf '%s\n' "FM_FAKE_WINDOWS=lane1 lane2 lane3" \
+    "FM_FAKE_PANE_CMD_fm_lane1=vibe" "FM_FAKE_PANE_CMD_fm_lane2=vibe" \
+    "FM_FAKE_PANE_CMD_fm_lane3=vibe" \
+    "FM_FAKE_SCREEN_fm_lane1=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN_fm_lane2=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
+    "FM_FAKE_SCREEN_fm_lane3=⣾ Generating… (8s Esc/Ctrl+C to interrupt)" \
     "FM_FAKE_CREW_STATE_lane1=state: working · source: pane · busy" \
     "FM_FAKE_CREW_STATE_lane2=state: working · source: pane · busy" \
     "FM_FAKE_CREW_STATE_lane3=state: working · source: pane · busy"
@@ -561,6 +754,12 @@ fm_test_run \
   test_sweep_worker_exited_to_shell_is_an_orphan \
   test_sweep_unanswered_or_stopped_work_is_an_orphan \
   test_sweep_unreadable_endpoint_is_not_a_dead_worker \
+  test_sweep_parked_authority_gate_outranks_a_declared_wait \
+  test_sweep_parked_state_gate_names_its_key \
+  test_sweep_parked_gate_surfaces_from_contract_declaration \
+  test_sweep_occupation_sensor_reads_the_session_not_its_declarations \
+  test_sweep_occupation_sensor_decides_after_a_declared_wait_expires \
+  test_sweep_paused_wait_falls_through_shared_checks \
   test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \

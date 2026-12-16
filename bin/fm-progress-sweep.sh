@@ -8,7 +8,8 @@
 # (bin/fm-watch.sh) turns each orphan into a `check: progress-orphan` wake in a
 # home with the opt-in config/progress-sweep flag.
 #
-# It is a pure read of structured state only, and never parses prose:
+# It performs only reads: structured state and, for the occupation sensor, the
+# session's own captured rendering. It never parses worker prose:
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
 #     (state, kind, repo, blocked, held, hold_kind - never a title or body);
 #   - state/<id>.meta (kind, yolo, remote_host, the recorded endpoint);
@@ -19,6 +20,11 @@
 #     blocked outranks any later unrelated event);
 #   - the backend's agent-state probe (fm_backend_agent_state), since a pane
 #     that still exists can hold a worker that exited to its shell;
+#   - the harness's own turn signature and composer verdict (the signatures in
+#     bin/fm-composer-lib.sh, read on the captured screen) plus the backend's
+#     agent-state probe, which together are the occupation sensor's proof that
+#     the record names this home's session and whether a turn is really running
+#     on it;
 #   - captain holds, which are backlog holds of kind captain;
 #   - the project-capacity declaration (bin/fm-project-capacity-lib.sh), the
 #     away-posture spend cap (bin/fm-afk-contract.sh), and, only when
@@ -33,21 +39,41 @@
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   plain hold for a dated hold with no kind)
-#   paused          the status log's current declared paused: wait
+#   paused          the status log's current declared paused: wait - unless
+#                   bin/fm-crew-state.sh reports a parked ask-user gate (which
+#                   yields stopped-awaiting-authority), or the wait's declared
+#                   deadline has passed, or the wait is undated and older than
+#                   FM_PAUSE_UNDATED_MAX_SECS, in which case the occupation
+#                   sensor decides
 #   captain-held    the status log's verified captain-held transfer
 #   grace           under FM_PROGRESS_GRACE_SECS (default 600) since the newest
 #                   of the status log, the task record, or a steering-inbox
 #                   message - so a just-answered worker has time to restart
-#   working         bin/fm-crew-state.sh reports the worker working from a
-#                   run step or the pane (never from the status log alone)
-#   paused          bin/fm-crew-state.sh reports a paused run step or pane
 #   endpoint-unreadable
 #                   the backend cannot answer the recorded endpoint's read
 #                   (such as a failed tmux window inventory), so the next
 #                   sweep looks again rather than calling the worker dead
-#   idle-watched    a live, idle worker whose current declaration is not
-#                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
-# Orphan reasons for an In-flight row, past every typed reason above:
+#   turn-running    the occupation sensor: the session's own rendering shows a
+#                   turn in flight (the backend's native busy state, or the
+#                   harness's own turn signature from bin/fm-composer-lib.sh)
+# A `working` or `paused` verdict from a run step or the pane is not itself a
+# reason: the occupation sensor decides it, yielding turn-running, idle-no-turn,
+# or the named occupancy-unknown orphan.
+# Orphan reasons for an In-flight row (the occupation sensor's verdicts
+# outrank the declared paused and working reasons above):
+#   occupancy-unknown-<reason>
+#                   the occupation sensor refuses to decide, and says why: an
+#                   absent endpoint, a bare shell window or another session's
+#                   window (agent-dead/missing/unreadable/unverified), an
+#                   undeclared harness turn signature, an unreadable capture or
+#                   composer. A named refusal, queued once per item per episode
+#                   by the watcher, never read as rest and never silent
+#   idle-no-turn    the occupation sensor: a live session with no turn
+#                   signature on its screen and a composer it proves empty (a
+#                   session at rest) while its work is still open. This is the
+#                   safety net that keeps holding when every declaration is
+#                   stale or wrong - it reads the session itself, never a
+#                   status line
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
 #                   (worker-dead-after-done when its current declaration is
@@ -61,6 +87,12 @@
 #                   failed declaration that nobody answered within the grace
 #                   window (an open keyed question or blocker counts even after
 #                   a later unrelated event)
+#   stopped-awaiting-authority
+#                   bin/fm-crew-state.sh reports a gate parked on ask-user
+#                   findings, whose answer a human owes; the reason carries the
+#                   gate's own `nm-<run>-<step>` key. This outranks a declared
+#                   paused: wait, because a worker that declared its wait as a
+#                   pause instead of needs-decision must not look like progress
 #   stopped-<verb>  bin/fm-crew-state.sh reports the worker parked, blocked,
 #                   or failed
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
@@ -122,6 +154,8 @@ done
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-composer-lib.sh
+. "$SCRIPT_DIR/fm-composer-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
@@ -146,14 +180,19 @@ newest_anchor_age() {  # <id>
   printf '%s\n' "$best"
 }
 
+# One current-state read from bin/fm-crew-state.sh; empty when it fails.
+crew_state_line() {  # <id>
+  FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 "${FM_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}" "$1" 2>/dev/null || true
+}
+
 # The current-state verb from bin/fm-crew-state.sh, or unknown. Only the
 # leading `state: <verb> · source: <source>` tokens are read; the detail prose
 # never is. working and paused count only from a live source (run-step or
 # pane): a status-log working or paused is the last event, not the current
 # state.
-crew_state_verb() {  # <id>
-  local line verb src
-  line=$(FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 "${FM_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}" "$1" 2>/dev/null) || true
+crew_state_verb() {  # <id> [state-line]
+  local line=${2-} verb src
+  if [ "$#" -lt 2 ]; then line=$(crew_state_line "$1"); fi
   case "$line" in state:\ *) ;; *) printf 'unknown\n'; return ;; esac
   verb=${line#state: }; verb=${verb%% *}
   src=${line#* · source: }; src=${src%% *}
@@ -162,6 +201,106 @@ crew_state_verb() {  # <id>
     working:*|paused:*) printf 'unknown\n' ;;
     parked:*|done:*|blocked:*|failed:*|unknown:*) printf '%s\n' "$verb" ;;
     *) printf 'unknown\n' ;;
+  esac
+}
+
+# The gate key `nm-<run>-<step>` of a park a human owes the answer to, or
+# nothing. bin/fm-classify-lib.sh's crew_parked_human_gate owns the derivation
+# (the same helper the watcher uses); this only formats its verdict as the key
+# the worker brief mandates, so the two cannot diverge.
+parked_authority_gate_key() {  # <id> <state-line> -> key on stdout
+  local out run step
+  out=$(crew_parked_human_gate "$1" "${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-20}" "$2" 2>/dev/null) \
+    || return 1
+  IFS=$'\t' read -r run step _ <<EOF
+$out
+EOF
+  [ -n "$run" ] && [ -n "$step" ] || return 1
+  printf 'nm-%s-%s\n' "$run" "$step"
+}
+
+# The occupation sensor's one read of a session: is a turn really running on
+# it? It never consults a declaration the worker wrote.
+#
+# Prints `busy|idle|unknown` and, after a space, the evidence or the refusal
+# that produced it, so a refusal is NAMED rather than silently read as rest:
+#   busy    turn-signature | backend-native (only the exact native `busy`;
+#           a native `idle` is narrower than turn state and never rest proof)
+#   idle    composer-empty
+#   unknown no-endpoint | endpoint-absent | endpoint-unreadable | agent-dead |
+#           agent-missing | agent-unreadable | agent-unverified |
+#           harness-undeclared | capture-failed | composer-<verdict>
+#
+# The endpoint must still be THIS task's endpoint (the recorded target must
+# answer for the task's own label) and its foreground must be a proven live
+# agent: a bare shell window left in the home directory, another session's
+# window, and an unreadable endpoint are never this home's session, so none of
+# them may be read as a session at rest.
+#
+# `idle` needs both proofs: no turn signature from bin/fm-composer-lib.sh (the
+# harness's own declared signature, never another harness's) on the captured
+# screen, and a composer the shared shape classifier proves empty.
+occupation_verdict() {  # <backend> <target> <harness> <expected-label>
+  local backend=$1 target=$2 harness=$3 label=$4 native agent tail40 composer
+  [ -n "$target" ] || { printf 'unknown no-endpoint\n'; return 0; }
+  fm_backend_target_exists "$backend" "$target" "$label" >/dev/null 2>&1 \
+    || {
+      case "$target" in
+        %*) printf 'unknown endpoint-absent\n'; return 0 ;;
+      esac
+      case "$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)" in
+        unreadable) printf 'unknown endpoint-unreadable\n' ;;
+        *) printf 'unknown endpoint-absent\n' ;;
+      esac
+      return 0
+    }
+  agent=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || true)
+  case "$agent" in
+    alive) ;;
+    dead|missing|unreadable|unverified)
+      printf 'unknown agent-%s\n' "$agent"
+      return 0
+      ;;
+    *)
+      printf 'unknown agent-unreadable\n'
+      return 0
+      ;;
+  esac
+  native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
+  case "$native" in
+    busy) printf 'busy backend-native\n'; return 0 ;;
+  esac
+  fm_busy_turn_regex "$harness" >/dev/null 2>&1 \
+    || { printf 'unknown harness-undeclared\n'; return 0; }
+  tail40=$(fm_backend_rendered_capture "$backend" "$target" 40 "$label" 2>/dev/null) \
+    || { printf 'unknown capture-failed\n'; return 0; }
+  if printf '%s\n' "$tail40" | grep -v '^[[:space:]]*$' | tail -12 \
+    | fm_busy_lines_match "$harness"; then
+    printf 'busy turn-signature\n'
+    return 0
+  fi
+  composer=$(FM_COMPOSER_HARNESS="$harness" \
+    fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null || true)
+  case "$composer" in
+    empty) printf 'idle composer-empty\n' ;;
+    *) printf 'unknown composer-%s\n' "${composer:-unreadable}" ;;
+  esac
+}
+
+# Emit the sensor's verdict: a running turn is progress, a proven rest with
+# open work is the idle-no-turn orphan, and every refusal is named as its own
+# occupancy-unknown orphan (the watcher queues it once per item per episode)
+# rather than being read as rest or left silent.
+occupation_decide() {  # <id> <meta>
+  local out verdict evidence
+  out=$(occupation_verdict "$(fm_backend_of_meta "$2")" \
+    "$(fm_backend_target_of_meta "$2")" "$(fm_meta_get "$2" harness)" "fm-$1")
+  verdict=${out%% *}
+  evidence=${out#* }
+  case "$verdict" in
+    busy) emit progressing "$1" turn-running ;;
+    idle) emit orphan "$1" idle-no-turn ;;
+    *) emit orphan "$1" "occupancy-unknown-${evidence:-unreadable}" ;;
   esac
 }
 
@@ -241,14 +380,43 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   fi
   wait_line=$(status_declared_wait_line "$STATE/$id.status")
   if status_is_captain_held "$wait_line"; then emit progressing "$id" captain-held; continue; fi
-  if status_is_paused "$wait_line"; then emit progressing "$id" paused; continue; fi
+  wait_valid=0
+  if status_is_paused "$wait_line"; then
+    # A wait whose deadline is still ahead, or an undated wait younger than
+    # the shared undated-pause bound, is a valid typed reason; an expired or
+    # aged one has lost its value and falls through to the shared checks.
+    if wait_until=$(status_paused_until "$wait_line" 2>/dev/null); then
+      now_epoch=$(date +%s)
+      [ "$wait_until" -gt "$now_epoch" ] && wait_valid=1
+    else
+      case "$wait_line" in
+        *[[:space:]][Uu][Nn][Tt][Ii][Ll]*) wait_valid=1 ;;
+        *)
+          undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
+          case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
+          now_epoch=$(date +%s)
+          [ "$(status_pause_age "$wait_line" "$(fm_path_age "$STATE/$id.status")" "$now_epoch")" \
+            -le "$undated_max" ] && wait_valid=1
+          ;;
+      esac
+    fi
+  fi
   if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ]; then emit progressing "$id" grace; continue; fi
-  if [ ! -f "$meta" ]; then emit orphan "$id" no-task-record; continue; fi
-  verb=$(crew_state_verb "$id")
-  case "$verb" in
-    working) emit progressing "$id" working; continue ;;
-    paused) emit progressing "$id" paused; continue ;;
-  esac
+  if [ ! -f "$meta" ]; then
+    if [ "$wait_valid" -eq 1 ]; then emit progressing "$id" paused; continue; fi
+    emit orphan "$id" no-task-record; continue
+  fi
+  state_line=$(crew_state_line "$id")
+  verb=$(crew_state_verb "$id" "$state_line")
+  # A gate owed a human outranks a wait the worker declared itself: a worker
+  # that wrote `paused:` while its pipeline sat on ask-user findings was
+  # counted as progressing and never surfaced. The gate is the reason.
+  if [ "$verb" = "parked" ] \
+    && gate_key=$(parked_authority_gate_key "$id" "$state_line"); then
+    emit orphan "$id" "stopped-awaiting-authority:$gate_key"
+    continue
+  fi
+  if [ "$wait_valid" -eq 1 ]; then emit progressing "$id" paused; continue; fi
   last=$(status_current_line "$STATE/$id.status" "$(fm_meta_get "$meta" kind)")
   if ! endpoint_alive "$meta"; then
     # A failed read is not a death: when the backend says the endpoint is
@@ -282,12 +450,16 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     continue
   fi
   case "$verb" in
-    parked|blocked|failed) emit orphan "$id" "stopped-$verb"; continue ;;
+    parked) emit orphan "$id" stopped-parked; continue ;;
+    blocked|failed) emit orphan "$id" "stopped-$verb"; continue ;;
   esac
   case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
     dead|missing) emit orphan "$id" worker-dead; continue ;;
   esac
-  emit progressing "$id" idle-watched
+  # The occupation sensor, the last resort: it trusts no declaration, only the
+  # session itself. Every verdict, including a named refusal, is emitted so a
+  # refusal can never pass for a session at rest.
+  occupation_decide "$id" "$meta"
 done < <(printf '%s\n' "$inflight_out" | listing_rows tasks 3)
 
 # --- Queued and dispatchable now ------------------------------------------------
