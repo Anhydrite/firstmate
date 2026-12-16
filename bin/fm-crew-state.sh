@@ -11,7 +11,9 @@
 # no-mistakes run-step attributed under bin/fm-nm-run-lib.sh's contract, else
 # the pane busy-signature) and reconciles the possibly-stale log against it.
 # A ship `done:` is current-state done only when bin/fm-dod-lib.sh accepts the
-# named head as reachable outside the worker's disposable copy; otherwise blocked.
+# named head as reachable outside the worker's disposable copy and, when it
+# names the task's recorded PR, its recorded forge head carries the branch head
+# with a conflict-free recorded merge state; otherwise blocked.
 #
 # The determinism lives entirely here - run-step / pane / log reads, fixed
 # mapping logic, and terminal passed-run PR detail from bounded evidence only,
@@ -357,15 +359,17 @@ fi
 # A ship `done:` is not current-state done while bin/fm-dod-lib.sh refuses the
 # named-head reachability gate: that claim is blocked so a disposable copy is
 # not treated as finished-and-safe.
-# This read never refreshes remote-tracking refs: a fetch bounded at 30 seconds
-# per remote does not fit a caller's per-task bound (bin/fm-fleet-snapshot.sh
-# defaults to 10 seconds) and would repeat on every read. bin/fm-pr-check.sh,
+# A recorded PR head object missing from the copy gets one bounded refresh of
+# the copy and project remotes, capped at a 2-second deadline
+# (FM_DOD_REFRESH_DEADLINE) so this read stays inside its callers' per-task
+# bounds (bin/fm-fleet-snapshot.sh defaults to 10 seconds). bin/fm-pr-check.sh,
 # which runs when a ready report is registered, and on each watcher sweep when
 # config/pr-register-scan is on, refreshes the same copy before it refuses, so
 # a read after it sees the fetched head.
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
-  if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+  if reason=$(FM_DOD_REFRESH_DEADLINE=$(( $(date +%s) + 2 )) \
+    fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
   emit blocked status-log "$reason"
@@ -924,7 +928,7 @@ nm_active_steps_rows() {
     /^[[:space:]]*active_steps\[[0-9]+\]\{/ { hdr = index($0, "active_steps"); inblock = 1; next }
     inblock {
       if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
-      match($0, /[^ \t]/)
+      match($0, /[^[:space:]]/)
       if (RSTART <= hdr) { inblock = 0; next }
       print
     }
@@ -942,7 +946,7 @@ nm_steps_rows() {
     /^[[:space:]]*steps\[[0-9]+\]\{/ { hdr = index($0, "steps"); inblock = 1; next }
     inblock {
       if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
-      match($0, /[^ \t]/)
+      match($0, /[^[:space:]]/)
       if (RSTART <= hdr) { inblock = 0; next }
       print
     }
@@ -957,10 +961,53 @@ nm_steps_rows() {
 # an absent table is not recency, so a run record that merely still says
 # `running` while nothing executes it never reads as alive.
 nm_run_activity_is_recent() {
-  local rows
-  rows=$(nm_active_steps_rows)
-  [ -n "$rows" ] || return 1
-  ! printf '%s\n' "$rows" | grep -q 'quiet'
+  printf '%s\n' "$RUN_OUT" | awk '
+    function field(line, want,    i, n, c, nextc, f, q, val) {
+      n = length(line); f = 1; q = 0; val = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (q) {
+          if (c == "\"") {
+            nextc = substr(line, i + 1, 1)
+            if (nextc == "\"") { val = val "\""; i++ }
+            else q = 0
+          } else val = val c
+        } else if (c == "\"") {
+          q = 1
+        } else if (c == ",") {
+          if (f == want) return val
+          f++; val = ""
+        } else val = val c
+      }
+      if (f == want) return val
+      return ""
+    }
+    /^[[:space:]]*active_steps\[[0-9]+\]\{/ {
+      hdr = index($0, "active_steps")
+      line = $0
+      sub(/^[^{]*\{/, "", line)
+      sub(/\}.*/, "", line)
+      ncols = split(line, names, ",")
+      idx = 0
+      for (i = 1; i <= ncols; i++) {
+        name = names[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+        if (name == "last_activity") { idx = i; break }
+      }
+      if (idx == 0) exit
+      inblock = 1
+      next
+    }
+    inblock {
+      if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
+      match($0, /[^[:space:]]/)
+      if (RSTART <= hdr) { inblock = 0; next }
+      val = field($0, idx)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+      if (val != "" && val !~ /^quiet([[:space:]]|$)/) recent = 1
+    }
+    END { exit (recent ? 0 : 1) }
+  '
 }
 
 # 0 when a terminal failed or cancelled run ended at the ci monitor and the
@@ -1484,7 +1531,18 @@ if [ "$HAVE_RUN" = 1 ]; then
     else
       case "$status" in
         ci)             RUN_STATE=working; RUN_DETAIL="ci running" ;;
-        running|fixing) RUN_STATE=working; RUN_DETAIL="validating ($status)" ;;
+        running|fixing)
+          RUN_STATE=working; RUN_DETAIL="validating ($status)"
+          # Its own SEP component, not free text inside the detail: consumers
+          # compare a whole component for equality (fm-classify-lib.sh's
+          # crew_run_activity_is_recent), so nothing a step name or a later note
+          # happens to contain can mint it. Minted only on positive evidence, so
+          # the watcher's validating deferral never reads a quiet pipeline as
+          # alive; nm_run_activity_is_recent above owns the derivation.
+          if nm_run_activity_is_recent; then
+            RUN_DETAIL="$RUN_DETAIL$SEP$FM_RUN_ACTIVITY_RECENT"
+          fi
+          ;;
         completed)      RUN_STATE="done"; RUN_DETAIL="run completed" ;;
         failed)
           if nm_reclassify_failed_run_as_held_green; then :; else
@@ -1750,7 +1808,8 @@ if [ "$KIND" != secondmate ]; then
           if crew_codex_resumed_after_done; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
-          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
+          if DONE_REFUSAL=$(FM_DOD_REFRESH_DEADLINE=$(( $(date +%s) + 2 )) \
+            fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" "$LOG_LINE" "$STATE" "$ID" "$META"); then
             emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
           fi
           emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}done claim refused: $DONE_REFUSAL"

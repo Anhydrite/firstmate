@@ -486,6 +486,14 @@ fm_pr_metadata_identity_parse() {
           fm_pr_head_valid "$value" || post_pr_invalid=1
         fi
         ;;
+      pr_mergeable=*)
+        if [ "$seen_pr" -eq 1 ]; then
+          case "${line#pr_mergeable=}" in
+            MERGEABLE | CONFLICTING | UNKNOWN) ;;
+            *) post_pr_invalid=1 ;;
+          esac
+        fi
+        ;;
       control_relaunch_tx=*|claude_session_id=*|x_request=*|x_request_ts=*|x_followups=*|x_platform=*|x_reply_max_chars=*)
         # Lifecycle and relay fields may be appended after the PR identity.
         ;;

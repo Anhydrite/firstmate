@@ -494,6 +494,48 @@ run:
 EOF
 }
 
+run_fixing_active_quiet_word_in_activity() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: fixing
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: ""
+  findings: none
+  active_steps[1]{step,active_for,last_activity,agent_pid,round}:
+    review,12m3s,"quiet-mode test passed",44121,"auto-fix 1/3"
+EOF
+}
+
+run_fixing_active_without_activity_field() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: fixing
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: ""
+  findings: none
+  active_steps[1]{step,active_for,agent_pid,round}:
+    review,12m3s,44121,"auto-fix 1/3"
+EOF
+}
+
+run_fixing_active_reordered_with_quiet_step() {  # <branch>
+  cat <<EOF
+run:
+  id: "01RUN"
+  branch: $1
+  status: fixing
+  head: "${FM_FAKE_RUN_HEAD:-abc1234}"
+  pr: ""
+  findings: none
+  active_steps[1]{step,last_activity,active_for,agent_pid,round}:
+    quiet-review,8s,12m3s,44121,"auto-fix 1/3"
+EOF
+}
+
 run_top_level_ci() {  # <branch>
   cat <<EOF
 run:
@@ -908,6 +950,46 @@ test_stale_blocked_superseded() {
   pass "stale blocked over active run is superseded"
 }
 
+# The watcher's validating deferral reads the pipeline's OWN recency verdict off
+# this line rather than inventing a threshold of its own, so the component must be
+# minted exactly when the client leaves a step's last_activity unprefixed, and
+# never when the client has already flagged that step as quiet.
+test_active_step_activity_component_tracks_the_client_verdict() {
+  reset_fakes
+  local d out
+  d=$(new_case active-step-activity)
+  make_repo_on_branch "$d/wt" fm/feat-aa
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-aa.meta" "window=fm:fm-feat-aa" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_recent fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "validating (fixing)" "a fixing run still reports its step"
+  assert_contains "$out" "step activity: recent" \
+    "a step with fresh reported activity mints the recency component"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_quiet fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "validating (fixing)" "a quiet fixing run still reports its step"
+  assert_not_contains "$out" "step activity: recent" \
+    "a step the client flagged as quiet mints no recency component"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_quiet_word_in_activity fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "step activity: recent" \
+    "a non-prefix quiet word in last_activity does not suppress recency"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_without_activity_field fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_not_contains "$out" "step activity: recent" \
+    "an active row without a last_activity column is not positive recency evidence"
+
+  FM_FAKE_AXI_STATUS="$(run_fixing_active_reordered_with_quiet_step fm/feat-aa)"
+  out=$(run_crew_state "$d" feat-aa)
+  assert_contains "$out" "step activity: recent" \
+    "recency reads the header's last_activity column, not a quiet word in another column"
+  pass "the active-step recency component follows the pipeline's own activity verdict"
+}
+
 # A crew whose drive call timed out or was killed by its harness command limit
 # routinely blocks claiming the pipeline died. The daemon accepts `respond`
 # immediately and runs the fix round in the background, so such a claim over a
@@ -1300,10 +1382,12 @@ test_gate_block_parked_not_superseded() {
 
 test_ci_ready_done_log_beats_monitoring_run() {
   reset_fakes
-  local d; d=$(new_case ci-ready)
+  local d sha; d=$(new_case ci-ready)
   make_repo_on_branch "$d/wt" fm/feat-ci
+  sha=$(git -C "$d/wt" rev-parse HEAD)
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-ci.meta" "window=fm:fm-feat-ci" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-ci.meta" "window=fm:fm-feat-ci" "worktree=$d/wt" "kind=ship" \
+    "pr=https://github.com/o/r/pull/2" "pr_head=$sha" 'pr_mergeable=MERGEABLE'
   printf 'done: PR https://github.com/o/r/pull/2 checks green\n' > "$d/state/feat-ci.status"
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-ci)"
   local out; out=$(run_crew_state "$d" feat-ci)
@@ -2546,11 +2630,13 @@ EOF
 
 test_coarse_run_does_not_probe_other_branch_ci_log_for_ready_status() {
   reset_fakes
-  local d short; d=$(new_case coarse-ready-other-log)
+  local d short sha; d=$(new_case coarse-ready-other-log)
   make_repo_on_branch "$d/wt" fm/feat-coarseready
   short=$(git -C "$d/wt" rev-parse --short=7 HEAD)
+  sha=$(git -C "$d/wt" rev-parse HEAD)
   make_fakebin "$d" >/dev/null
-  fm_write_meta "$d/state/feat-coarseready.meta" "window=fm:fm-feat-coarseready" "worktree=$d/wt" "kind=ship"
+  fm_write_meta "$d/state/feat-coarseready.meta" "window=fm:fm-feat-coarseready" "worktree=$d/wt" "kind=ship" \
+    "pr=https://github.com/o/r/pull/4" "pr_head=$sha" 'pr_mergeable=MERGEABLE'
   printf 'done: PR https://github.com/o/r/pull/4 checks green\n' > "$d/state/feat-coarseready.status"
   FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/other-crew)"
   FM_FAKE_RUNS_LIST="$(cat <<EOF
@@ -2602,7 +2688,7 @@ test_unpushed_ship_done_is_blocked() {
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/unpushed.meta" \
     "window=fm:fm-unpushed" "worktree=$d/wt" "project=$d/wt" \
-    "kind=ship" "mode=no-mistakes" "harness=claude"
+    "kind=ship" "mode=no-mistakes" "harness=claude" "pr=https://example.test/o/r/pull/9"
   printf 'done: PR https://example.test/o/r/pull/9 checks green\n' \
     > "$d/state/unpushed.status"
   FM_FAKE_AXI_STATUS=""
@@ -7376,6 +7462,7 @@ test_active_run_is_authoritative
 test_stale_needs_decision_superseded
 test_stale_blocked_superseded
 test_daemon_claim_over_live_run_reads_run_alive
+test_active_step_activity_component_tracks_the_client_verdict
 test_socket_refusal_over_stale_fixing_run_reports_blocked
 test_socket_refusal_over_terminal_run_reports_blocked
 test_socket_refusal_outranks_a_ledger_resolved_terminal_run

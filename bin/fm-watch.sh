@@ -73,14 +73,16 @@
 #                          the run step cannot show; that deferral still
 #                          re-surfaces once per PAUSE_RESURFACE_SECS, and a pane
 #                          that writes nothing keeps the unchanged schedule.
-#                          Where config/wedge-defer-validating arms it, a
-#                          pane whose crew's attributed no-mistakes run is
-#                          running or fixing is not a wedge candidate: the
+#                          A pane whose crew's attributed no-mistakes run is
+#                          running or fixing and whose pipeline reports recent
+#                          activity on that step is not a wedge candidate: the
 #                          worker is idle behind its own drive call, so it is
 #                          deferred to the same long recheck cadence
 #                          (wedge_defer_validating), while a parked, terminal,
-#                          ci-monitoring, absent or unreadable run, or a home
-#                          without that flag, escalates unchanged.
+#                          ci-monitoring, quiet, absent or unreadable run
+#                          escalates unchanged. Where config/wedge-defer-validating
+#                          arms it, that deferral also covers an executing run
+#                          reporting no recency at all.
 #                          A pane whose recorded endpoint holds no agent at all is
 #                          not a wedge and is reported ONCE instead of escalating
 #                          on that cadence forever (wedge_dead_record); only the
@@ -466,6 +468,16 @@ TURNEND_CHURN_ABSORB_SECS=${FM_TURNEND_CHURN_ABSORB_SECS:-900}  # longest a task
 # daemon owns triage, so this watcher reverts to one-shot (enqueue + exit on every
 # wake) and never double-triages - and never runs the costly provably-working read.
 STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provably-working stale escalates as a possible wedge
+
+# Wall-clock seconds the validating-run consult may spend on one current-state
+# read. That read may itself make a bounded no-mistakes call, and it runs
+# synchronously inside the poll loop at the exact moment an escalation would
+# otherwise fire, so an unbounded one would wedge the very supervisor that
+# exists to notice a wedge. Hitting the bound is a negative outcome like every
+# other: it reads as no evidence and the caller's unchanged escalation schedule
+# takes over. The bound's own contract is bin/fm-timeout-lib.sh's.
+VALIDATING_READ_TIMEOUT_SECS=${FM_VALIDATING_READ_TIMEOUT_SECS:-10}
+case "$VALIDATING_READ_TIMEOUT_SECS" in ''|*[!0-9]*|0) VALIDATING_READ_TIMEOUT_SECS=10 ;; esac
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -2055,22 +2067,41 @@ clear_write_tracking() {  # <window-key>
 }
 
 # Defer ONE wedge escalation for a pane whose crew's attributed no-mistakes run is
-# running or fixing (crew_run_is_validating in fm-classify-lib.sh). The worker is
-# correctly idle behind its own drive call while the pipeline executes the round,
-# so the quiet pane is positive liveness rather than a wedge candidate; a parked,
-# terminal, absent or unreadable run keeps the unchanged schedule.
+# running or fixing AND whose pipeline reports RECENT activity on that step
+# (crew_run_is_validating together with crew_run_activity_is_recent in
+# fm-classify-lib.sh). The worker is correctly idle behind its own drive call
+# while the pipeline executes the round, so the quiet pane is positive liveness
+# rather than a wedge candidate; a parked, terminal, absent or unreadable run
+# keeps the unchanged schedule.
+#
+# Recency is required, not optional: a run record that merely still says running
+# proves nothing about whether anything is executing it, and the client already
+# flags a step's own activity as `quiet` once nothing has arrived for its
+# configured quiet warning. A quiet step is therefore exactly the freeze this
+# ladder exists to catch, and it keeps the unchanged schedule, reason, count and
+# demand-deep-inspection wording. That is why this deferral needs no flag to be
+# safe - it can only ever absorb a run the pipeline itself reports as active.
+# config/wedge-defer-validating still widens it to an executing run that reports
+# no recency at all, which is the pre-recency behaviour a home already armed for.
+#
+# The read is bounded by VALIDATING_READ_TIMEOUT_SECS and a read that fails, times
+# out, or answers nothing is one more negative outcome: the ladder is untouched.
+#
 # Deliberately the same DEFERRAL shape as wedge_defer_writing rather than a
 # cancellation: the idle timer restarts, and a .validating-since-<key> marker
 # holding the run id ages the chain, so a run record that keeps saying running
 # with nothing executing it still re-surfaces once every PAUSE_RESURFACE_SECS
 # through resurface_absorbed. A different run id starts a new chain.
 # The escalation counter is left alone, as the other deferrals leave it.
-# OFF unless the home creates config/wedge-defer-validating: absent the flag the
-# crew state is never read here and the ladder is byte-identical.
 wedge_defer_validating() {  # <window> <since-file> <triage-label> <idle-age> <task>
-  local win=$1 since_file=$2 label=$3 age=$4 task=$5 verdict run step key vsf vage
-  [ -e "$CONFIG/wedge-defer-validating" ] || return 1
-  verdict=$(crew_run_is_validating "$task") || return 1
+  local win=$1 since_file=$2 label=$3 age=$4 task=$5
+  local verdict run step key vsf vage line
+  line=$(fm_run_timed "$VALIDATING_READ_TIMEOUT_SECS" "$FM_CREW_STATE_BIN" "$task" 2>/dev/null) || return 1
+  [ -n "$line" ] || return 1
+  verdict=$(crew_run_is_validating "$task" "$line") || return 1
+  if [ ! -e "$CONFIG/wedge-defer-validating" ]; then
+    crew_run_activity_is_recent "$line" || return 1
+  fi
   run=${verdict%% *}; step=${verdict#* }
   key=$(window_key "$win")
   vsf="$STATE/.validating-since-$key"
@@ -2316,9 +2347,9 @@ wedge_write_escalation_count() {  # <window> <window-key> <escalation-file> <sin
 # where it still consults that probe before returning rather than short-circuiting
 # ahead of it, and behind the same gate - nothing escalates after it either, so
 # there too the probe's own re-arm of the shared idle timer is what paces it.
-# The opt-in validating-run consult (wedge_defer_validating) runs after those three,
+# The validating-run consult (wedge_defer_validating) runs after those three,
 # so an endpoint with no agent left in it is still reported once even while its
-# run executes; its crew-state read keeps the same one-per-threshold bound
+# run executes; its bounded crew-state read keeps the same one-per-threshold bound
 # because its deferral restarts the idle timer. A T3 Code window gets one more
 # consult after that (wedge_defer_t3code_running): its transcript can stay
 # byte-identical through a long tool call, so the shared thread classification

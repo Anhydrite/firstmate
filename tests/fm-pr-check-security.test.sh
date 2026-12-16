@@ -141,6 +141,12 @@ SH
 #!/usr/bin/env bash
 printf 'host=%s\n' "${GH_HOST:-}" >> "$FM_TEST_GH_LOG"
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
+default_head=${FM_TEST_GH_HEAD:-}
+if [ -z "$default_head" ]; then
+  state_dir=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state}
+  default_head=$(grep -h '^pr_head=' "$state_dir"/*.meta 2>/dev/null | tail -1 | cut -d= -f2-)
+  [ -n "$default_head" ] || default_head=0123456789abcdef0123456789abcdef01234567
+fi
 case "${1:-} ${2:-}" in
   "api graphql")
     printf '%s\n' \
@@ -152,6 +158,17 @@ case "${1:-} ${2:-}" in
     ;;
   "pr view")
     case " $* " in
+      # bin/fm-pr-check.sh's registration read: the forge's exact head and its
+      # mergeable verdict for that head, printed the way its -q expression does.
+      *"--json headRefOid,mergeable"*)
+        [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
+        reg_head=${FM_TEST_GH_HEAD:-}
+        if [ -z "$reg_head" ]; then
+          reg_head=$(git rev-parse HEAD 2>/dev/null || printf '%s' 0123456789abcdef0123456789abcdef01234567)
+        fi
+        printf '%s %s\n' "$reg_head" "${FM_TEST_GH_MERGEABLE:-MERGEABLE}"
+        exit 0
+        ;;
       *statusCheckRollup*)
         case " $* " in
           *" --jq "*)
@@ -163,11 +180,11 @@ case "${1:-} ${2:-}" in
             [ "${FM_TEST_GH_SLEEP:-0}" = 0 ] || sleep "$FM_TEST_GH_SLEEP"
             [ -n "${FM_TEST_JQ:-}" ] || exit 1
             rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
-            printf '%s' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"statusCheckRollup\":$rollup}" \
+            printf '%s' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"$default_head\",\"statusCheckRollup\":$rollup}" \
               | "$FM_TEST_JQ" -r "${@: -1}"
             ;;
           *)
-            printf '%s\n' "{\"state\":\"OPEN\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}"
+            printf '%s\n' "{\"state\":\"OPEN\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefOid\":\"$default_head\",\"baseRefName\":\"main\",\"statusCheckRollup\":[{\"__typename\":\"CheckRun\",\"name\":\"ci\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]}"
             ;;
         esac
         exit 0
@@ -178,7 +195,7 @@ case "${1:-} ${2:-}" in
         exit 0
         ;;
       *headRefOid,reviewDecision*)
-        printf '%s\n' "{\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"reviewDecision\":\"APPROVED\"}"
+        printf '%s\n' "{\"headRefOid\":\"$default_head\",\"reviewDecision\":\"APPROVED\"}"
         exit 0
         ;;
     esac
@@ -207,12 +224,12 @@ case " $* " in
     printf '%s\n' '{"name":"main","protected":false}'
     ;;
   *" api repos/"*"/pulls/"*)
-    printf '%s\n' "{\"state\":\"open\",\"user\":{\"login\":\"author\"},\"head\":{\"sha\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\"},\"draft\":false,\"mergeable\":true,\"merged_at\":null}"
+    printf '%s\n' "{\"state\":\"open\",\"user\":{\"login\":\"author\"},\"head\":{\"sha\":\"$default_head\"},\"draft\":false,\"mergeable\":true,\"merged_at\":null}"
     ;;
   *" api repos/"*)
     printf '%s\n' '{"permissions":{"push":false}}'
     ;;
-  *" headRefOid "*) printf '%s\n' "${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}" ;;
+  *" headRefOid "*) printf '%s\n' "$default_head" ;;
   *" state "*)
     [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
     [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
@@ -903,6 +920,110 @@ test_merge_rerecord_refreshes_before_refusing() {
   [ "$(git -C "$dir/wt" rev-parse refs/remotes/origin/fm/task-a)" = "$sha" ] \
     || fail "the merge-time re-record did not leave origin's head in the copy's refs"
   pass "the merge-time re-record refreshes before refusing: origin's unfetched head is accepted, an unpushed one refused"
+}
+
+# A recorded GitHub head missing its mergeable verdict is repaired by the scan,
+# including an UNKNOWN the forge had not computed at first registration.
+test_scan_repairs_missing_or_unknown_mergeable_record() {
+  local dir state head
+  dir=$(make_case scan-repair-mergeable)
+  state="$dir/home/state"
+  write_task_meta "$dir" task-a
+  head=$(git -C "$dir/wt" rev-parse HEAD)
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/7 checks green' > "$state/task-a.status"
+
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=UNKNOWN run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the initial scan failed: $(cat "$dir/stderr")"
+  grep -qxF "pr_head=$head" "$state/task-a.meta" || fail "registration did not record the forge head"
+  grep -qxF 'pr_mergeable=UNKNOWN' "$state/task-a.meta" \
+    || fail "registration did not preserve an UNKNOWN mergeable verdict"
+
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
+    || fail "the scan skipped a valid poll whose mergeable verdict was UNKNOWN"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "repair broke the merge poll"
+
+  sed -i.bak '/^pr_mergeable=/d' "$state/task-a.meta" && rm -f "$state/task-a.meta.bak"
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the missing-verdict repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
+    || fail "the scan skipped a valid poll that lacked a mergeable record"
+
+  sed -i.bak 's/^pr_mergeable=MERGEABLE$/pr_mergeable=CONFLICTING/' "$state/task-a.meta" \
+    && rm -f "$state/task-a.meta.bak"
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the conflicting-verdict repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" \
+    || fail "the scan treated a conflicting merge state as complete and never repaired it"
+
+  git -C "$dir/wt" commit -q --allow-empty -m 'worker branch advances'
+  worker_head=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" commit -q --allow-empty -m 'forge head advances'
+  new_head=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" reset -q --hard "$worker_head"
+  FM_TEST_GH_HEAD=$new_head FM_TEST_GH_MERGEABLE=MERGEABLE run_check_entry "$dir" scan >/dev/null 2> "$dir/stderr" \
+    || fail "the stale-head repair scan failed: $(cat "$dir/stderr")"
+  grep -qxF "pr_head=$new_head" "$state/task-a.meta" \
+    || fail "the scan treated a recorded head behind the worker branch as complete"
+  pass "the scan repairs a missing, UNKNOWN, conflicting, or stale recorded GitHub head"
+}
+
+# A normal no-mistakes registration with a forge-reported head fetches a head
+# object the worker copy has not seen, so the later done gate can check ancestry.
+test_registration_fetches_recorded_pr_head() {
+  local dir state wt origin gate head
+  dir=$(make_case registration-fetch-head)
+  state="$dir/home/state"
+  wt="$dir/wt"
+  origin="$dir/origin.git"
+  gate="$dir/gate"
+  write_task_meta "$dir" task-a
+  git init -q --bare "$origin"
+  git -C "$wt" remote add origin "file://$origin"
+  git -C "$wt" commit -q --allow-empty -m 'worker head'
+  git clone -q "$wt" "$gate"
+  git -C "$gate" remote set-url origin "file://$origin"
+  git -C "$gate" commit -q --allow-empty -m 'pipeline head on the forge'
+  head=$(git -C "$gate" rev-parse HEAD)
+  git -C "$gate" push -q origin "HEAD:refs/heads/fm/task"
+  ! git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null \
+    || fail "fixture: the worker copy already holds the forge head"
+
+  FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/12 >/dev/null 2> "$dir/stderr" \
+    || fail "registration refused the fetchable forge head: $(cat "$dir/stderr")"
+  grep -qxF "pr_head=$head" "$state/task-a.meta" || fail "registration did not record the forge head"
+  grep -qxF 'pr_mergeable=MERGEABLE' "$state/task-a.meta" || fail "registration did not record the mergeable verdict"
+  git -C "$wt" cat-file -e "$head^{commit}" 2>/dev/null \
+    || fail "registration did not fetch the recorded PR head into the worker copy"
+  pass "registration fetches a recorded PR head object missing from the worker copy"
+}
+
+# A registration whose recorded head object cannot be produced refuses even
+# when the worker copy has no configured remote, with no PR recorded or poll armed.
+test_registration_refuses_unprovable_head_without_remote() {
+  local dir state head out rc
+  dir=$(make_case registration-unprovable-head)
+  state="$dir/home/state"
+  write_task_meta "$dir" task-a
+  head=0123456789abcdef0123456789abcdef01234567
+  if git -C "$dir/wt" cat-file -e "$head^{commit}" 2>/dev/null; then
+    fail "fixture: the worker copy unexpectedly holds the synthetic head"
+  fi
+  set +e
+  out=$(FM_TEST_GH_HEAD=$head FM_TEST_GH_MERGEABLE=MERGEABLE \
+    run_check_entry "$dir" task-a https://github.com/o/r/pull/14 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "registration accepted an unprovable head without a remote"
+  case "$out" in
+    *"is not in this copy"*) ;;
+    *) fail "unprovable-head registration refusal did not give the concrete reason: $out" ;;
+  esac
+  ! grep -q '^pr=' "$state/task-a.meta" || fail "an unprovable head still recorded pr="
+  [ ! -e "$state/task-a.check.sh" ] || fail "an unprovable head still armed a poll"
+  pass "registration refuses an unprovable head even without a configured remote"
 }
 
 # A PR a task reported on a canonical ready line is recorded by the scan, so its
@@ -1614,7 +1735,7 @@ test_valid_recording_and_merge_derivation() {
   local dir expected sidecar count rc
   dir=$(make_case valid-recording)
   write_task_meta "$dir"
-  expected=0123456789abcdef0123456789abcdef01234567
+  expected=$(git -C "$dir/wt" rev-parse HEAD)
   FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-a https://github.com/my-org/repo_name.with-dots/pull/37 \
     > "$dir/stdout" 2> "$dir/stderr" || fail "valid direct check failed"
 
@@ -1794,7 +1915,7 @@ test_github_enterprise_config_resolution() {
 }
 
 test_github_enterprise_hosts() {
-  local dir cfg url out sidecar rc
+  local dir cfg url out sidecar rc expected
   url=https://leadsonline.ghe.com/Org/repo/pull/7
 
   cfg="$TMP_ROOT/github-enterprise-config"
@@ -1838,9 +1959,10 @@ test_github_enterprise_hosts() {
   # Registration records the Enterprise identity and carries its host to every
   # gh read it makes.
   dir=$(make_case github-enterprise)
+  expected=$(git -C "$dir/wt" rev-parse HEAD)
   write_task_meta "$dir"
   printf 'leadsonline.ghe.com\n' > "$dir/home/config/github-hosts"
-  run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+  FM_TEST_GH_HEAD=$expected run_check_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
     || fail "check entrypoint refused a configured GitHub Enterprise URL: $(cat "$dir/stderr")"
   grep -qxF "pr=$url" "$dir/home/state/task-a.meta" \
     || fail "canonical GitHub Enterprise pr metadata was not recorded"
@@ -1862,9 +1984,9 @@ test_github_enterprise_hosts() {
   # Merging addresses the host too, and keeps addressing only owner and
   # repository in the command itself.
   : > "$dir/gh.log"
-  run_merge_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
+  FM_TEST_GH_HEAD=$expected run_merge_entry "$dir" task-a "$url" > "$dir/stdout" 2> "$dir/stderr" \
     || fail "merge entrypoint refused a configured GitHub Enterprise URL: $(cat "$dir/stderr")"
-  grep -qxF 'pr merge 7 --repo Org/repo --match-head-commit 0123456789abcdef0123456789abcdef01234567 --squash' \
+  grep -qxF "pr merge 7 --repo Org/repo --match-head-commit $expected --squash" \
     "$dir/gh.log" || fail "merge wrapper did not derive owner and repository for a GitHub Enterprise pull request"
   grep -qxF 'host=leadsonline.ghe.com' "$dir/gh.log" \
     || fail "no merge read addressed the GitHub Enterprise host"
@@ -2688,8 +2810,7 @@ sleep 0.3
 SH
     chmod +x "$dir/fakebin/cp"
 
-    FM_TEST_GH_HEAD=0123456789abcdef0123456789abcdef01234567 \
-      run_check_entry "$dir" "$id" https://github.com/o/r/pull/1 > "$dir/direct.out" 2> "$dir/direct.err" &
+    run_check_entry "$dir" "$id" https://github.com/o/r/pull/1 > "$dir/direct.out" 2> "$dir/direct.err" &
     direct_pid=$!
     i=0
     while [ "$i" -lt 100 ] && ! find "$dir/home/state" -name '.fm-pr-poll-check.*' -print | grep . >/dev/null; do
@@ -3638,12 +3759,14 @@ test_gerrit_nm_ready_gate_requires_recovered_custody() {
   [ "$stamped" != "$fixed" ] || fail "the fixture's stamped head did not diverge from the pipeline head"
 
   # The done gate itself, as crew-state and the secondmate ledger call it.
+  write_task_meta "$dir" task-gate
+  printf 'pr=%s\n' "$url" >> "$state/task-gate.meta"
   set +e
   out=$(FM_TEST_GERRIT_REVISION=$squash FM_TEST_NM_PIPELINE_HEAD=$fixed \
     FM_TEST_GERRIT_AXI_LOG="$dir/gerrit-axi.log" PATH="$dir/fakebin:$BASE_PATH" \
     bash -c '. "$1/bin/fm-timeout-lib.sh"; . "$1/bin/fm-dod-lib.sh"
-      fm_dod_accept_ship_done ship no-mistakes "$2" "$3" "$4"' \
-    _ "$ROOT" "$dir/wt" "$dir/project" "$line" 2>&1)
+      fm_dod_accept_ship_done ship no-mistakes "$2" "$3" "$4" "$5" task-gate "$6"' \
+    _ "$ROOT" "$dir/wt" "$dir/project" "$line" "$state" "$state/task-gate.meta" 2>&1)
   rc=$?
   set -e
   [ "$rc" -eq 0 ] || fail "the done gate refused a recovered, published copy: $out"
@@ -5748,6 +5871,9 @@ test_draft_pull_request_is_not_armed
 test_secondmate_record_refuses_a_pr_watch
 test_unpushed_named_head_refuses_registration
 test_direct_pr_unpushed_commit_refuses_registration
+test_scan_repairs_missing_or_unknown_mergeable_record
+test_registration_fetches_recorded_pr_head
+test_registration_refuses_unprovable_head_without_remote
 test_merge_rerecord_refreshes_before_refusing
 test_scan_records_a_pr_reported_in_a_done_line
 test_scan_reports_a_refusal_once_and_retries

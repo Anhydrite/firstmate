@@ -121,6 +121,10 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    # FM_FAKE_PANE_TEXT renders extra pane content, which is how a case stages
+    # what the previous agent left on screen, such as a harness's own resume
+    # hint.
+    [ -z "${FM_FAKE_PANE_TEXT:-}" ] || printf '%s\n' "$FM_FAKE_PANE_TEXT"
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -400,13 +404,18 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
 # A lane relaunched after its PR was recorded keeps that PR as its record's
 # tail, so the armed merge poll still validates against it.
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll() {
-  local dir out rc url=https://github.com/example/repo/pull/7 check
+  local dir out rc url=https://github.com/example/repo/pull/7 check head
   dir=$(new_case keeps-pr rl44)
   add_ship_task "$dir" rl44 claude
-  cat > "$dir/fakebin/gh" <<'SH'
+  # Registration records the forge's head and mergeable verdict for it and
+  # proves the object exists in the worker copy, so the fixture's forge reports
+  # the copy's actual HEAD with a conflict-free verdict.
+  head=$(git -C "$dir/wt" rev-parse HEAD)
+  cat > "$dir/fakebin/gh" <<SH
 #!/usr/bin/env bash
-case "$*" in
-  *headRefOid*) printf '%s\n' 0123456789abcdef0123456789abcdef01234567 ;;
+case "\$*" in
+  *headRefOid,mergeable*) printf '%s\n' "$head MERGEABLE" ;;
+  *headRefOid*) printf '%s\n' "$head" ;;
   *isDraft*) printf '%s\n' '{"isDraft":false}' ;;
   *state*) printf '%s\n' MERGED ;;
   *) exit 2 ;;
@@ -536,6 +545,61 @@ test_relaunch_accepts_a_standalone_clone_worktree() {
   assert_grep "/quit" "$dir/fake/literal" "the previous agent should have been exited"
   assert_grep "encode launch-brief" "$dir/fake/literal" "the replacement should have been launched"
   pass "fm-control relaunch: a recorded worktree that is a standalone clone relaunches"
+}
+
+# A Vibe session prints its own resume hint on the way out, and Vibe refuses
+# `--thinking` together with `--resume` (measured on vibe 3.2.0). The relaunch
+# therefore still resumes the session - keeping the worker's task context - and
+# drops the reasoning level instead of emitting a command the engine rejects,
+# which would leave the replacement never started.
+test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session() {
+  local dir out rc literal
+  dir=$(new_case vibe-resume rl60)
+  add_ship_task "$dir" rl60 vibe
+  sed -i.bak 's/^effort=.*/effort=high/' "$dir/home/state/rl60.meta"
+  printf 'zsh' > "$dir/fake/command"
+  printf 'vibe' > "$dir/fake/becomes"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
+  chmod +x "$dir/fakebin/vibe"
+  export FM_FAKE_PANE_TEXT='To continue this session, run: vibe --resume abc123def456'
+  out=$(run_control "$dir" rl60 relaunch --note "carry on"); rc=$?
+  unset FM_FAKE_PANE_TEXT
+  expect_code 0 "$rc" "a vibe relaunch with a recorded session should succeed"$'\n'"$out"
+  literal=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
+  [ -n "$literal" ] || fail "the replacement was never launched: $(cat "$dir/fake/literal")"
+  case "$literal" in
+    *"--resume 'abc123def456'"*) ;;
+    *) fail "the relaunch did not resume the recorded session: $literal" ;;
+  esac
+  case "$literal" in
+    *--thinking*) fail "the relaunch passed --thinking alongside --resume, which vibe refuses: $literal" ;;
+  esac
+  pass "fm-control relaunch: a resumed vibe relaunch drops the effort flag"
+}
+
+# A fresh vibe launch still carries the effort level: only the resume
+# combination is refused by the engine.
+test_vibe_relaunch_without_a_session_keeps_the_effort_flag() {
+  local dir out rc literal
+  dir=$(new_case vibe-fresh rl61)
+  add_ship_task "$dir" rl61 vibe
+  sed -i.bak 's/^effort=.*/effort=high/' "$dir/home/state/rl61.meta"
+  printf 'zsh' > "$dir/fake/command"
+  printf 'vibe' > "$dir/fake/becomes"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
+  chmod +x "$dir/fakebin/vibe"
+  out=$(run_control "$dir" rl61 relaunch --note "carry on"); rc=$?
+  expect_code 0 "$rc" "a vibe relaunch without a recorded session should succeed"$'\n'"$out"
+  literal=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
+  [ -n "$literal" ] || fail "the replacement was never launched: $(cat "$dir/fake/literal")"
+  case "$literal" in
+    *"--thinking 'high'"*) ;;
+    *) fail "a fresh vibe launch lost its effort level: $literal" ;;
+  esac
+  case "$literal" in
+    *'--resume '*) fail "a relaunch with no recorded session must not resume one: $literal" ;;
+  esac
+  pass "fm-control relaunch: a fresh vibe launch keeps the effort flag"
 }
 
 # The remaining refused case still stops the old agent first: the isolation
@@ -3496,6 +3560,8 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
+test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session
+test_vibe_relaunch_without_a_session_keeps_the_effort_flag
 test_relaunch_refusal_of_the_project_primary_checkout_still_leaves_no_replacement
 test_relaunch_preserves_durable_task_metadata
 test_traced_relaunch_keeps_an_armed_pr_poll_authenticated

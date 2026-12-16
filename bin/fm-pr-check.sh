@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
-# Record a PR-ready task: store one validated canonical pr=<url> and the forge's
-# exact pr_head=<sha> when available, then atomically arm a static merge poll.
+# Record a PR-ready task: store one validated canonical pr=<url>, the forge's
+# exact pr_head=<sha> and its pr_mergeable= verdict for that head when available,
+# then atomically arm a static merge poll.
 # The poll also wakes when a ready pull request or merge request degrades
 # after its ready report - a failing check on GitHub, a failed head pipeline
 # on GitLab (the readable trace of a merge train dropping the merge request) -
 # one wake per head/pipeline transition naming the failed jobs, the forge's
 # failure reasons, and the pipeline or check URL, so the worker can be steered
 # to fix it; the merged wake itself is unchanged.
-# Refuses when bin/fm-dod-lib.sh will not accept the named head as reachable
-# outside the worker's disposable copy; in no-mistakes mode a forge-reported
-# head is that named head and is already stored on the forge. Registration is
-# the gate caller that refreshes the copy's remote-tracking refs before it
-# refuses (FM_DOD_REFRESH_REMOTES), because a no-mistakes pipeline pushes from
-# its own gate clone and nothing else fetches that push into the copy; the
-# fetch also leaves the refs that the gate's other callers read. The
-# merge-time re-record (FM_PR_CHECK_MERGE=1) refreshes the same way, while
-# bin/fm-pr-merge.sh holds that one task's control lock.
+# When the worker copy is present, refuses if it cannot prove a no-mistakes
+# forge-reported head exists locally after one bounded refresh of the copy and
+# project remotes, so the recorded head cannot be left unverifiable at
+# registration and block every later done. Whenever no such forge head is
+# available it asks bin/fm-dod-lib.sh's ready gate instead, which refuses a
+# named head that is reachable only inside the worker's disposable copy.
+# Registration is also the
+# gate caller that refreshes the copy's remote-tracking refs before it refuses
+# (FM_DOD_REFRESH_REMOTES), because a no-mistakes pipeline pushes from its own
+# gate clone and nothing else fetches that push into the copy; the fetch also
+# leaves the refs that the gate's other callers read. The merge-time re-record
+# (FM_PR_CHECK_MERGE=1) refreshes the same way, while bin/fm-pr-merge.sh holds
+# that one task's control lock.
 # The published check is a byte-for-byte copy of bin/fm-pr-poll.sh bound by its
 # own registration, so a later repository update does not invalidate it; task and
 # PR data live only in a private sidecar and are never interpolated into shell
@@ -50,10 +55,13 @@
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
-# published poll, or has a pr= that its status log named and the reported PR now
-# replaces; a pr= the log never named is the supervisor's own choice and stays,
-# and a merged or retired pr= is never replaced. Each candidate is recorded
-# through the ordinary path above, so every refusal still applies. A refusal
+# published poll, has the reported pr= on GitHub with a recorded head or merge
+# state that is missing, conflicting, non-MERGEABLE, or no longer carries the
+# worker copy's branch head, or has a pr= that its status log named and the
+# reported PR now replaces; a pr= the log never named is the supervisor's own
+# choice and stays, and a merged or retired pr= is never replaced. Each
+# candidate is recorded through the ordinary path above, so every refusal still
+# applies and a stale head record is re-read from the forge. A refusal
 # queues a check wake and prints one line naming the task, the URL, and the
 # reason, once per task and URL (state/<task>.pr-register-refused), and the scan
 # retries silently on later sweeps, so a draft later marked ready is recorded
@@ -145,6 +153,25 @@ pr_check_pr_retired() {  # <id> <recorded-url>
   fm_pr_poll_retirement_parse "$STATE/$1.pr-poll-retirement" && [ "$FM_PR_RETIRE_URL" = "$2" ]
 }
 
+pr_check_pr_head_record_complete() {  # <meta> <url>
+  local meta=$1 url=$2 head mergeable mode wt worker
+  fm_pr_url_parse "$url" || return 1
+  [ "$FM_PR_PROVIDER" = github ] || return 0
+  head=$(grep '^pr_head=' "$meta" | tail -1 | cut -d= -f2- || true)
+  mergeable=$(grep '^pr_mergeable=' "$meta" | tail -1 | cut -d= -f2- || true)
+  fm_pr_head_valid "$head" || return 1
+  [ "$mergeable" = MERGEABLE ] || return 1
+  mode=$(grep '^mode=' "$meta" | tail -1 | cut -d= -f2- || true)
+  case "$mode" in
+    no-mistakes|'') ;;
+    *) return 0 ;;
+  esac
+  wt=$(grep '^worktree=' "$meta" | tail -1 | cut -d= -f2- || true)
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  worker=$(git -C "$wt" rev-parse --verify HEAD 2>/dev/null) || return 1
+  git -C "$wt" merge-base --is-ancestor "$worker" "$head" 2>/dev/null
+}
+
 pr_check_scan() {
   local budget start meta id kind url recorded replaces left refused timed_out marker note line err rc tmp candidates='' cursor_file cursor
   local refresh_deadline attempted now
@@ -165,7 +192,10 @@ pr_check_scan() {
     pr_check_pr_retired "$id" "$recorded" && continue
     replaces=
     if [ "$recorded" = "$url" ]; then
-      ! fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" || continue
+      if fm_pr_poll_artifacts_valid "$STATE" "$id" "$SCRIPT_DIR/fm-pr-poll.sh" \
+        && pr_check_pr_head_record_complete "$STATE/$id.meta" "$url"; then
+        continue
+      fi
     elif [ -n "$recorded" ]; then
       fm_dod_status_names_pr "$STATE/$id.status" "$recorded" || continue
       replaces=$recorded
@@ -352,17 +382,39 @@ fi
 # bin/fm-pr-merge.sh reads a GitLab or Forgejo head live at merge time for the
 # same reason, and treats a recorded value that disagrees as stale rather than
 # authoritative.
+# pr_mergeable is read in the same gh call and stored beside that head, so a
+# ship `done` can be judged from the durable record: bin/fm-dod-lib.sh's
+# fm_dod_pr_carries_worker_head requires the recorded head to carry the worker
+# copy's branch head and this verdict to read MERGEABLE. Reading it later from
+# the scan that publishes an inactive terminal outcome would put a forge call in
+# a path that only reads local state. An UNKNOWN mergeability is recorded as
+# UNKNOWN, so the ready gate refuses until a later registration obtains a real
+# verdict instead of falling through to a weaker check.
 WT=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_HEAD=
+PR_MERGEABLE=
 if [ "$PROVIDER" = github ] && [ -n "$WT" ] && [ -d "$WT" ] && command -v gh >/dev/null 2>&1; then
-  if REMOTE_HEAD=$(cd "$WT" && gh pr view "$URL" --json headRefOid -q .headRefOid 2>/dev/null) \
-    && fm_pr_head_valid "$REMOTE_HEAD"; then
-    PR_HEAD=$REMOTE_HEAD
+  if REMOTE_READ=$(cd "$WT" && gh pr view "$URL" --json headRefOid,mergeable \
+    -q '.headRefOid + " " + .mergeable' 2>/dev/null) \
+    && [ -n "$REMOTE_READ" ]; then
+    if fm_pr_head_valid "${REMOTE_READ%% *}"; then
+      PR_HEAD=${REMOTE_READ%% *}
+      case "${REMOTE_READ##* }" in
+        MERGEABLE | CONFLICTING | UNKNOWN) PR_MERGEABLE=${REMOTE_READ##* } ;;
+      esac
+    fi
   fi
 fi
 
 MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PROJECT=$(grep '^project=' "$META" | tail -1 | cut -d= -f2- || true)
+if [ -n "$PR_HEAD" ] && [ -n "$WT" ] && [ -d "$WT" ] && fm_dod_forge_head_is_named_head "$MODE"; then
+  if ! fm_dod_ensure_pr_head_in_copy "$WT" "$META" "$PR_HEAD"; then
+    printf 'error: the pull request head %s is not in this copy%s, so registration cannot prove it carries the branch head\n' \
+      "$PR_HEAD" "${FM_DOD_REFRESH_FAILED:+ after the bounded refresh failed for remote: $FM_DOD_REFRESH_FAILED}" >&2
+    exit 1
+  fi
+fi
 # The gate is asked about the ready report this task's worker was told to give;
 # on a Gerrit change both publishing modes report the same published line.
 case "$PROVIDER:$MODE" in
@@ -376,7 +428,7 @@ FM_DOD_REFRESH_REMOTES=1
 # that lock while still taking the live metadata lock.
 if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" \
-    "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}"); then
+    "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}" 1); then
   echo "error: $GATE_REASON" >&2
   exit 1
 fi
@@ -505,12 +557,13 @@ STATE_DEVICE=$(fm_pr_file_device "$STATE") || exit 1
 META_TMP=$(mktemp "$STATE/.fm-pr-meta.XXXXXX") || exit 1
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
-    pr=*|pr_head=*) ;;
+    pr=*|pr_head=*|pr_mergeable=*) ;;
     *) printf '%s\n' "$line" >> "$META_TMP" || exit 1 ;;
   esac
 done < "$META"
 printf 'pr=%s\n' "$URL" >> "$META_TMP" || exit 1
 [ -z "$PR_HEAD" ] || printf 'pr_head=%s\n' "$PR_HEAD" >> "$META_TMP" || exit 1
+[ -z "$PR_MERGEABLE" ] || printf 'pr_mergeable=%s\n' "$PR_MERGEABLE" >> "$META_TMP" || exit 1
 chmod 0600 "$META_TMP" || exit 1
 fm_pr_private_file_valid "$META_TMP" 600 "$STATE_DEVICE" || exit 1
 fm_pr_metadata_identity_parse "$META_TMP" || exit 1
