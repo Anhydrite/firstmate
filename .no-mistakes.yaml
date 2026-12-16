@@ -9,6 +9,14 @@
 # HEAD-continuity guard; see docs/architecture.md "No-mistakes gate authority boundary."
 disable_project_settings: true
 
+# This repository deliberately carries no hosted continuous integration: no
+# .github/workflows/ file is tracked, so no check run can ever report on a pull
+# request. Declaring that here makes the CI phase treat the absence of hosted
+# checks as the expected, final state instead of waiting for a verdict that
+# cannot arrive, which is what keeps a validated change mergeable at all.
+# Preserve this declaration for as long as the workflows stay removed.
+no_ci: true
+
 # Trusted documentation placement policy for the Document step.
 # The audience inventory and coding guideline own the detail; keep this as a
 # pointer so gate instructions cannot become a second prose policy.

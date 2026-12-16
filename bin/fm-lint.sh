@@ -17,8 +17,10 @@
 # Tests stop source analysis at imported production modules because CI analyzes
 # every production shell separately as a canonical, source-aware root.
 # The default (no explicit-path) path also runs bin/fm-lint-workflows.sh so a
-# malformed GitHub workflow, including a self-broken ci.yml, fails locally
-# before merge instead of only failing to run as CI.
+# malformed GitHub workflow fails locally before merge instead of only failing
+# to run as CI. A repository that deliberately carries no workflow files has
+# nothing to validate there, so that owner is skipped as a normal state rather
+# than reported as a lint failure.
 #
 # With no explicit paths, the file set and source-following posture depend
 # on context:
@@ -503,6 +505,17 @@ fm_lint_usage() {
 # ShellCheck-only override so callers can target one shell root.
 fm_lint_run_workflows() {
   [ "$EXPLICIT_PATHS" -eq 0 ] || return 0
+  # A repository with no workflow files at all carries no hosted CI on purpose;
+  # there is nothing for the workflow owner to parse, so this is a skip rather
+  # than the "no GitHub workflow files found" failure it reports for a
+  # directory that lost files it expected to lint.
+  local workflow_dir="$SELF_DIR/../.github/workflows" path found=0
+  for path in "$workflow_dir"/*.yml "$workflow_dir"/*.yaml; do
+    [ -f "$path" ] || continue
+    found=1
+    break
+  done
+  [ "$found" -eq 1 ] || return 0
   "$SELF_DIR/fm-lint-workflows.sh"
 }
 
