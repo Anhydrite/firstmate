@@ -385,18 +385,30 @@ fm_control_relaunch_effort_flag() {  # <harness> <resume-in-play> <effort-flag-t
   printf '%s' "${3-}"
 }
 
-fm_control_relaunch_model_flag() {  # <harness> <resume-in-play> <model-flag-text>
+# Whether a relaunch that must APPLY A MODEL has to start a new session instead
+# of resuming one: <harness> <model-in-play>. Returns 0 when the caller must
+# drop the resume, 1 when the two can coexist (or no model is in play).
+#
+# Measured on Vibe (vibe 3.2.2): `vibe --resume <id> --model <alias>` exits with
+# "Error: --model only applies to a new session" and no agent starts, while the
+# task's work is preserved - the failure reads exactly like a worker that stays
+# silent. A resumed Vibe session also keeps the model it recorded, so a model
+# cannot be applied to it after the fact. A requested model - an explicit
+# --model or the home's config/worker-model pin - therefore wins over session
+# continuity: the replacement starts a new session under that model, and the
+# instructions it reads carry the brief and the progress note. With no model in
+# play the session is still resumed, which is the only difference from before
+# the model pin existed.
+fm_control_relaunch_model_needs_new_session() {  # <harness> <model-in-play>
   case "${1-}" in
     vibe)
-      # The resume form is `--resume <session-id>`, which Vibe refuses to
-      # combine with --model ("--model only applies to a new session"); the
-      # flag is dropped rather than dropping the session, and the resumed
-      # session keeps the model it was started with. A refused launch would
-      # leave the replacement never started.
-      [ -z "${2-}" ] || return 0
+      case "${2-}" in
+        '' | default) return 1 ;;
+      esac
+      return 0
       ;;
   esac
-  printf '%s' "${3-}"
+  return 1
 }
 
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the

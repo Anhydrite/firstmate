@@ -108,6 +108,43 @@ offers and manual `vibe update` are unchanged, and
 `bin/fm-wedge-recover.sh` still answers an offer shown by any other pane, always
 with Continue.
 
+## Worker model pin and provider credentials
+
+`config/worker-model` and `bin/fm-vibe-model-check.sh` rest on these measurements.
+They were taken on 2026-12-17 on vibe 3.2.2, which the `--model` refusal below was
+re-measured against, and against the config and provider tables in this install.
+
+```
+$ vibe --resume abc123def456 --model mistral-vibe-cli-latest --trust hi
+Error: --model only applies to a new session
+```
+
+- `vibe --help` describes `--model <ALIAS>` as "Model alias to use instead of
+  'active_model' (new sessions only)". A relaunch that resumed a session and
+  also passed a model therefore started no agent at all while the task's work
+  stayed preserved - the failure state that reads like a silent worker.
+- A resumed session's model is recorded per session
+  (`$VIBE_HOME/logs/session/unified/<id>/meta.json` `model` and `model_name`), so
+  a requested model cannot be applied to an existing conversation.
+- `vibe/core/config/vibe_schema.py` ships the providers `mistral`
+  (`api_key_env_var=MISTRAL_API_KEY`), `llamacpp` (no key) and `opencode-go`
+  (`api_key_env_var=OPENCODE_API_KEY`), and `vibe/utils/api_keys.py` resolves a
+  key from the run's credential, the environment, a held setup value,
+  `$VIBE_HOME/.env`, then the keyring - in that order.
+- This host's install keeps `OPENCODE_API_KEY` in `$VIBE_HOME/.env` only. That
+  is why a model on the `opencode-go` provider works for a worker whose
+  environment is otherwise sanitized, and why the pre-launch check reads the
+  Vibe home's `.env` alongside the environment.
+- A model whose credential is absent does not fail the launch loudly: the TUI
+  opens its sign-in screen, and an unattended worker never starts its brief.
+
+`tests/fm-worker-model-pin.test.sh` pins the launch-time behavior (pin applied,
+absent pin left alone, explicit model winning, the refusal, the `.env` source,
+the Mistral stored sign-in, a malformed pin), and
+`tests/fm-control-relaunch.test.sh` pins the relaunch decisions: a relaunch that
+must apply a model starts a new session, one with no model resumes, and the home
+pin reaches a relaunch that records no model of its own.
+
 ## Idle, busy, delivery, interrupt
 
 Captured frames (tmux `capture-pane`, text projection):

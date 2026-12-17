@@ -422,6 +422,19 @@
 #   prevents equal task ids in different Firstmate homes from sharing a file.
 #   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
 #   task teardown removes only the current home's launch namespace.
+# Worker model pin (config/worker-model):
+#   Absent means no pin, and the worker's own runtime default applies. A present
+#   readable regular file holds one model alias on one line (blank lines and #
+#   comments ignored) that every ship, scout, and secondmate launch from this
+#   home applies as --model, at dispatch and at relaunch alike, so the fleet
+#   never follows the operator's own global model setting. An explicit --model,
+#   including one a dispatch profile selected, a secondmate's own
+#   config/secondmate-harness model token, and a raw launch command all win and
+#   are never rewritten. An unreadable file, no alias, two aliases, or an alias
+#   with whitespace refuses the launch. bin/fm-worker-model-lib.sh owns the read
+#   rule; a Vibe launch is additionally checked against its provider's
+#   credential by bin/fm-vibe-model-check.sh before any endpoint exists. See
+#   docs/configuration.md "Worker model pin (config/worker-model)".
 # Launch environment (config/launch-env-allowlist):
 #   Absent means unchanged ambient inheritance. A present readable regular file
 #   opts every supported command-line launch (ship, scout, secondmate, raw
@@ -1010,6 +1023,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-worker-model-lib.sh
+. "$SCRIPT_DIR/fm-worker-model-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -3596,6 +3611,17 @@ if [ "$KIND" = secondmate ] && [ -z "$ARG3" ]; then
     fi
   fi
 fi
+# Home worker model pin (config/worker-model; docs/configuration.md owns the
+# schema). Resolved before every model validator below, because those validate
+# the model this worker will actually run: an explicit --model, or a model the
+# secondmate pin above selected, already named one and wins; a raw launch
+# command builds its own line and is never rewritten. Without this, a worker
+# silently inherits the operator's own global model setting (Vibe's
+# `active_model`), so the fleet changes model whenever the captain does.
+if [ "$MODEL_SET" -eq 0 ] && [ -z "$MODEL" ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  WORKER_MODEL_PIN=$(fm_worker_model_pin "$CONFIG") || exit 1
+  [ -z "$WORKER_MODEL_PIN" ] || MODEL=$WORKER_MODEL_PIN
+fi
 fm_backend_validate_harness "$BACKEND" "$HARNESS" || exit 1
 # Ultra is an explicit native capability, never a Pi thinking-level alias.
 # Validate the fully resolved profile before worktree or endpoint provisioning.
@@ -3619,6 +3645,13 @@ if [ "$HARNESS" = omp ]; then
 fi
 if [ "$HARNESS" = agy ]; then
   agy_model_validate "$AGY_BIN" "$MODEL" || exit 1
+fi
+# A Vibe model whose provider key is absent does not fail loudly: the TUI parks
+# on its sign-in screen and the worker never starts its brief. Refused here,
+# before any endpoint or worktree exists, with the model, provider, and missing
+# credential named (bin/fm-worker-model-lib.sh owns the resolution).
+if [ "$HARNESS" = vibe ] && [ "$RAW_LAUNCH" -eq 0 ]; then
+  "$SCRIPT_DIR/fm-vibe-model-check.sh" "$MODEL" || exit 1
 fi
 # polytoken's model validation composes firstmate's model and effort axes into
 # the launch model reference (bin/fm-polytoken-lib.sh owns the reasoning): the
@@ -7960,15 +7993,23 @@ MODELFLAG=$(model_flag_for_harness "$HARNESS" "$MODEL" "$OPENCODE_MAJOR")
 # A pinned Pi launch confines Pi's model lookup to the declared provider.
 [ -z "$WORKER_ACCOUNT_PROVIDER" ] || MODELFLAG="--provider $(shell_quote "$WORKER_ACCOUNT_PROVIDER") $MODELFLAG"
 EFFORTFLAG=$(effort_flag_for_harness "$HARNESS" "$EFFORT" "$MODEL" "$OPENCODE_MAJOR") || exit 1
+# A relaunch that must APPLY A MODEL cannot resume a session on a harness that
+# refuses the combination: Vibe rejects `--resume <id> --model <alias>` outright
+# ("--model only applies to a new session"), so the replacement never starts
+# while the work is preserved. The resume is dropped and the replacement starts a
+# new session under that model; with no model in play the session is resumed
+# exactly as before. bin/fm-control-lib.sh's
+# fm_control_relaunch_model_needs_new_session owns the decision, and it runs
+# before the effort rule below because a dropped resume keeps its effort flag.
+if [ "$RELAUNCH" -eq 1 ] && [ -n "${VIBE_RESUME_ID:-}" ] \
+   && fm_control_relaunch_model_needs_new_session "$HARNESS" "$MODEL"; then
+  VIBE_RESUME_ID=
+fi
 # A relaunch that resumes a session may have to drop its effort flag: the engine
 # refuses the combination, and a refused launch leaves the replacement never
 # started. bin/fm-control-lib.sh's fm_control_relaunch_effort_flag owns which
 # harnesses do; Vibe is one, and its resume reference is read in this file.
 EFFORTFLAG=$(fm_control_relaunch_effort_flag "$HARNESS" "${VIBE_RESUME_ID:-}" "$EFFORTFLAG")
-# The model flag is dropped on a Vibe resume for the same reason: the engine
-# refuses --model with --resume, and a refused launch leaves the replacement
-# never started. bin/fm-control-lib.sh's fm_control_relaunch_model_flag owns it.
-MODELFLAG=$(fm_control_relaunch_model_flag "$HARNESS" "${VIBE_RESUME_ID:-}" "$MODELFLAG")
 LAUNCH=${LAUNCH//__MODELFLAG__/$MODELFLAG}
 LAUNCH=${LAUNCH//__EFFORTFLAG__/$EFFORTFLAG}
 # Relaunch session continuity. Computed here, where the adopted endpoint (T) is

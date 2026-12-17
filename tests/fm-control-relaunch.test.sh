@@ -21,6 +21,10 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# The worker model preflight reads the Vibe home a launch would use. A developer
+# or supervisor shell inside a Vibe session exports VIBE_HOME at a live worker
+# profile, so it is cleared here and every case points HOME at its own home.
+unset VIBE_HOME
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 # shellcheck source=/dev/null
@@ -547,12 +551,13 @@ test_relaunch_accepts_a_standalone_clone_worktree() {
   pass "fm-control relaunch: a recorded worktree that is a standalone clone relaunches"
 }
 
-# A Vibe session prints its own resume hint on the way out, and Vibe refuses
-# `--thinking` together with `--resume` (measured on vibe 3.2.0). The relaunch
-# therefore still resumes the session - keeping the worker's task context - and
-# drops the reasoning level instead of emitting a command the engine rejects,
-# which would leave the replacement never started.
-test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session() {
+# A Vibe session prints its own resume hint on the way out, but Vibe refuses
+# `--model` together with `--resume` ("Error: --model only applies to a new
+# session", measured on vibe 3.2.2) and keeps the model a resumed session
+# recorded. A relaunch that must APPLY A MODEL therefore starts a new session:
+# the alternative is a launch the engine refuses, which starts no agent at all
+# while the work is preserved - the exact defect these tests pin.
+test_vibe_relaunch_with_a_model_starts_a_new_session() {
   local dir out rc literal
   dir=$(new_case vibe-resume rl60)
   add_ship_task "$dir" rl60 vibe
@@ -564,7 +569,41 @@ test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session() {
   export FM_FAKE_PANE_TEXT='To continue this session, run: vibe --resume abc123def456'
   out=$(run_control "$dir" rl60 relaunch --note "carry on"); rc=$?
   unset FM_FAKE_PANE_TEXT
-  expect_code 0 "$rc" "a vibe relaunch with a recorded session should succeed"$'\n'"$out"
+  expect_code 0 "$rc" "a vibe relaunch carrying a model should launch a replacement"$'\n'"$out"
+  literal=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
+  [ -n "$literal" ] || fail "the replacement was never launched: $(cat "$dir/fake/literal")"
+  case "$literal" in
+    *'--resume '*) fail "the relaunch resumed a session alongside --model, which vibe refuses: $literal" ;;
+  esac
+  case "$literal" in
+    *"--model 'mistral-vibe-cli-latest'"*) ;;
+    *) fail "the relaunch did not apply the model it was asked for: $literal" ;;
+  esac
+  # A new session can carry the reasoning level, which is what proves the
+  # combination the engine accepts rather than a silently trimmed launch.
+  case "$literal" in
+    *"--thinking 'high'"*) ;;
+    *) fail "a new vibe session lost its reasoning level: $literal" ;;
+  esac
+  pass "fm-control relaunch: a vibe relaunch that applies a model starts a new session"
+}
+
+# With no model in play the session is still resumed: the model pin is the only
+# thing that can cost a relaunched Vibe worker its session continuity.
+test_vibe_relaunch_without_a_model_resumes_the_session() {
+  local dir out rc literal
+  dir=$(new_case vibe-fresh rl61)
+  add_ship_task "$dir" rl61 vibe
+  # No model on the record and no pin: this is the shape that still resumes.
+  sed -i.bak 's/^effort=.*/effort=high/' "$dir/home/state/rl61.meta"
+  printf 'zsh' > "$dir/fake/command"
+  printf 'vibe' > "$dir/fake/becomes"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
+  chmod +x "$dir/fakebin/vibe"
+  export FM_FAKE_PANE_TEXT='To continue this session, run: vibe --resume abc123def456'
+  out=$(run_control "$dir" rl61 relaunch --note "carry on"); rc=$?
+  unset FM_FAKE_PANE_TEXT
+  expect_code 0 "$rc" "a vibe relaunch with no model should succeed"$'\n'"$out"
   literal=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
   [ -n "$literal" ] || fail "the replacement was never launched: $(cat "$dir/fake/literal")"
   case "$literal" in
@@ -572,26 +611,27 @@ test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session() {
     *) fail "the relaunch did not resume the recorded session: $literal" ;;
   esac
   case "$literal" in
+    *--model*) fail "a resumed vibe relaunch must not pass --model: $literal" ;;
+  esac
+  # Vibe refuses --thinking alongside --resume, so the level is dropped there.
+  case "$literal" in
     *--thinking*) fail "the relaunch passed --thinking alongside --resume, which vibe refuses: $literal" ;;
   esac
-  case "$literal" in
-    *--model*) fail "the relaunch passed --model alongside --resume, which vibe refuses ('--model only applies to a new session'): $literal" ;;
-  esac
-  pass "fm-control relaunch: a resumed vibe relaunch drops the effort and model flags"
+  pass "fm-control relaunch: a vibe relaunch with no model resumes its session"
 }
 
-# A fresh vibe launch still carries the effort level: only the resume
-# combination is refused by the engine.
-test_vibe_relaunch_without_a_session_keeps_the_effort_flag() {
+# A fresh vibe launch (no session to resume) keeps both axes: only the refused
+# combination is special-cased.
+test_vibe_relaunch_without_a_session_keeps_model_and_effort() {
   local dir out rc literal
-  dir=$(new_case vibe-fresh rl61)
-  add_ship_task "$dir" rl61 vibe
-  sed -i.bak 's/^effort=.*/effort=high/; s/^model=.*/model=mistral-vibe-cli-latest/' "$dir/home/state/rl61.meta"
+  dir=$(new_case vibe-nosession rl62)
+  add_ship_task "$dir" rl62 vibe
+  sed -i.bak 's/^effort=.*/effort=high/; s/^model=.*/model=mistral-vibe-cli-latest/' "$dir/home/state/rl62.meta"
   printf 'zsh' > "$dir/fake/command"
   printf 'vibe' > "$dir/fake/becomes"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
   chmod +x "$dir/fakebin/vibe"
-  out=$(run_control "$dir" rl61 relaunch --note "carry on"); rc=$?
+  out=$(run_control "$dir" rl62 relaunch --note "carry on"); rc=$?
   expect_code 0 "$rc" "a vibe relaunch without a recorded session should succeed"$'\n'"$out"
   literal=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
   [ -n "$literal" ] || fail "the replacement was never launched: $(cat "$dir/fake/literal")"
@@ -601,12 +641,52 @@ test_vibe_relaunch_without_a_session_keeps_the_effort_flag() {
   esac
   case "$literal" in
     *"--model 'mistral-vibe-cli-latest'"*) ;;
-    *) fail "a fresh vibe launch lost its model pin: $literal" ;;
+    *) fail "a fresh vibe launch lost its model: $literal" ;;
   esac
   case "$literal" in
     *'--resume '*) fail "a relaunch with no recorded session must not resume one: $literal" ;;
   esac
-  pass "fm-control relaunch: a fresh vibe launch keeps the effort flag"
+  pass "fm-control relaunch: a fresh vibe launch keeps its model and effort"
+}
+
+# The home pin is applied on a relaunch that records no model of its own, which
+# is how a newly pinned fleet lands on existing tasks: the replacement launches
+# under the pin instead of the operator's own global model.
+test_vibe_relaunch_applies_the_home_model_pin() {
+  local dir out rc literal meta
+  dir=$(new_case vibe-pin rl63)
+  add_ship_task "$dir" rl63 vibe
+  mkdir -p "$dir/home/config"
+  printf 'pinned-worker-model\n' > "$dir/home/config/worker-model"
+  printf 'zsh' > "$dir/fake/command"
+  printf 'vibe' > "$dir/fake/becomes"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
+  chmod +x "$dir/fakebin/vibe"
+  mkdir -p "$dir/user-home/.vibe"
+  cat > "$dir/user-home/.vibe/config.toml" <<'EOF'
+[[models]]
+name = "pinned-worker-model"
+provider = "mistral"
+alias = "pinned-worker-model"
+EOF
+  printf '{"tokens":{}}\n' > "$dir/user-home/.vibe/oidc_tokens.json"
+  export FM_FAKE_PANE_TEXT='To continue this session, run: vibe --resume abc123def456'
+  out=$(run_control "$dir" rl63 relaunch --note "pinned fleet"); rc=$?
+  unset FM_FAKE_PANE_TEXT
+  expect_code 0 "$rc" "a pinned vibe relaunch should succeed"$'\n'"$out"
+  literal=$(grep 'encode launch-brief' "$dir/fake/literal" | tail -1)
+  [ -n "$literal" ] || fail "the replacement was never launched: $(cat "$dir/fake/literal")"
+  case "$literal" in
+    *"--model 'pinned-worker-model'"*) ;;
+    *) fail "the relaunch ignored config/worker-model: $literal" ;;
+  esac
+  case "$literal" in
+    *'--resume '*) fail "the relaunch resumed beside the pinned model, which vibe refuses: $literal" ;;
+  esac
+  meta="$dir/home/state/rl63.meta"
+  assert_grep 'model=pinned-worker-model' "$meta" \
+    "the relaunch did not record the pinned model on the task"
+  pass "fm-control relaunch: config/worker-model pins a relaunch that records no model"
 }
 
 # The remaining refused case still stops the old agent first: the isolation
@@ -3567,8 +3647,10 @@ test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
 test_relaunch_accepts_a_standalone_clone_worktree
-test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session
-test_vibe_relaunch_without_a_session_keeps_the_effort_flag
+test_vibe_relaunch_with_a_model_starts_a_new_session
+test_vibe_relaunch_without_a_model_resumes_the_session
+test_vibe_relaunch_without_a_session_keeps_model_and_effort
+test_vibe_relaunch_applies_the_home_model_pin
 test_relaunch_refusal_of_the_project_primary_checkout_still_leaves_no_replacement
 test_relaunch_preserves_durable_task_metadata
 test_traced_relaunch_keeps_an_armed_pr_poll_authenticated
