@@ -64,6 +64,50 @@ env -u CLAUDECODE -u VIBE_SESSION FM_VIBE_HARNESS=vibe \
   `Permission for the file_system.bash tool (sleep *)` with a four-option picker;
   a spawned pane has nobody to answer it, which is why the flag is mandatory.
 
+## The startup update offer, measured (2026-12-17)
+
+Measured on `vibe 3.2.2` with `3.2.4` published, in a 140x45 tmux pane, each
+launch a fresh `VIBE_HOME` so one case could not teach another. The offer is the
+pre-TUI dialog `A new Vibe release is available` / `3.2.2 → 3.2.4` /
+`Update now · Continue with current version`, and a launched worker with nobody
+at its pane never reaches its brief while it is up.
+
+What decides it, per case (`-` means the launch started its brief with no dialog):
+
+| case | `[update_cache]` in `cache.toml` | cached `enableUpdateChecks` | launch env | result |
+| ---- | -------------------------------- | -------------------------- | ---------- | ------ |
+| 1 | `latest_version = "3.2.4"`, undismissed | `true` | — | offer |
+| 2 | same | `true` | `VIBE_ENABLE_UPDATE_CHECKS=false` | offer |
+| 3 | same | `true` | `+ VIBE_ENABLE_AUTO_UPDATE=false` | offer |
+| 4 | same | `true` | `VIBE_EXTERNAL_HARNESS=1` | offer |
+| 5 | same | `false` | — | no offer |
+| 6 | `dismissed_version = "3.2.4"` | `true` | — | no offer |
+| 7 | absent | `true` | `VIBE_ENABLE_UPDATE_CHECKS=false` | no offer, and 90 s later still absent |
+
+So the dialog is gated by exactly two files in the Vibe home and by nothing a
+launcher can pass on its command line: the pending offer in
+`$VIBE_HOME/cache.toml` `[update_cache]` (written by the daily background check,
+`cli-rust/src/event_handler.rs spawn_background_update_check`), and
+`enableUpdateChecks` in the cached snapshot `$VIBE_HOME/ui_startup_config.json`,
+which the prompt reads before the launch environment's own config is built. `vibe
+--help` exposes no update flag, and `--no-update`/`--skip-update` do not exist in
+the binary. Case 2 is the decisive one: the environment variable that case 7
+proves does stop the background check from caching an offer is too late for an
+offer some earlier run already cached, so a launch cannot rely on it.
+
+Resolution: `bin/fm-vibe-worker-home.sh` materializes a dedicated worker home
+(`state/vibe-worker-home`, reached by `VIBE_HOME` on the launch line) that shares
+every other entry of the owner's home through symlinks, seeds `cache.toml`
+without the `[update_cache]` table, and seeds `ui_startup_config.json` with
+`enableUpdateChecks = false`; `fm-spawn` adds
+`VIBE_ENABLE_UPDATE_CHECKS=false`/`VIBE_ENABLE_AUTO_UPDATE=false` beside it. Run
+against a stand-in owner home carrying an undismissed `3.2.4` offer with checks
+on, the same launch showed the dialog on the owner's home and started the brief
+immediately on the worker home. The owner's home is only read, so their own
+offers and manual `vibe update` are unchanged, and
+`bin/fm-wedge-recover.sh` still answers an offer shown by any other pane, always
+with Continue.
+
 ## Idle, busy, delivery, interrupt
 
 Captured frames (tmux `capture-pane`, text projection):

@@ -22,8 +22,9 @@ Crewmate and scout launches are verified, and a primary's own supervision is hoo
 ## Launch
 
 ```
-env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
-  [--model <alias>] [--thinking <level>] "<launch brief>"
+env -u CLAUDECODE ... VIBE_HOME=<worker home> VIBE_ENABLE_UPDATE_CHECKS=false \
+  VIBE_ENABLE_AUTO_UPDATE=false FM_VIBE_HARNESS=vibe <vibe> --trust \
+  --auto-approve [--model <alias>] [--thinking <level>] "<launch brief>"
 ```
 
 - The brief rides the positional initial-prompt argument, encoded by the same
@@ -41,10 +42,18 @@ env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
   A relaunch that resumes this session's exit hint therefore drops the effort
   level rather than emitting a launch line the engine rejects
   (`bin/fm-control-lib.sh`'s `fm_control_relaunch_effort_flag`).
+- `VIBE_HOME` points at the dedicated worker home
+  `bin/fm-vibe-worker-home.sh` materializes under `state/vibe-worker-home`; it
+  is what keeps the startup update offer out of a launch (see below), and it
+  shares the owner's credentials, `config.toml`, hooks, skills, plugin data,
+  session journals, and app-server registry through symlinks, so `--resume`
+  still finds this worker's own session.
 - `VIBE_ENABLE_UPDATE_CHECKS=false` rides the launch environment. It is read
   through the `VIBE_*` config env layer and disables the background update
   check (`cli-rust/src/event_handler.rs spawn_background_update_check`), so no
-  pending version is cached for a later launch to prompt about.
+  pending version is ever cached in the worker home for a later launch to
+  prompt about; `VIBE_ENABLE_AUTO_UPDATE=false` keeps an automatic upgrade from
+  running under a live worker.
 - The tmux backend only.
 
 ## Idle, busy, and delivery
@@ -71,10 +80,23 @@ env -u CLAUDECODE ... FM_VIBE_HARNESS=vibe <vibe> --trust --auto-approve \
   the `3.2.2 → 3.3.0` pair, and the two chips ` Update now ` / ` Continue with
   current version `. It draws once and never repaints, so an unanswered offer
   reads as an ordinary idle pane and the session never starts.
-- Because the gate is the previous run's cached config, `VIBE_ENABLE_UPDATE_CHECKS=false`
-  cannot suppress an offer that is already cached; it only stops new ones being
-  cached. The offer is recognized as `Vibe update prompt` by
-  `bin/fm-composer-lib.sh` (`_fm_composer_plain_blocking_dialog`).
+- The dialog is decided by exactly two files in the Vibe home, both read before
+  the launch environment's config is built: the pending offer in
+  `$VIBE_HOME/cache.toml` `[update_cache]` (`latest_version` above the installed
+  version, unless it equals `dismissed_version`) and `enableUpdateChecks` in the
+  cached snapshot `$VIBE_HOME/ui_startup_config.json`. Measured on 3.2.2: an
+  offer with that snapshot `true` was still drawn with
+  `VIBE_ENABLE_UPDATE_CHECKS=false`, `VIBE_ENABLE_AUTO_UPDATE=false`, and
+  `VIBE_EXTERNAL_HARNESS=1` on the launch line, while the same offer was skipped
+  when the snapshot said `false` or the offer was recorded as dismissed; `vibe
+  --help` exposes no update flag and the binary has none
+  (`docs/verification/vibe.md` owns the full case table). A worker launch
+  therefore never inherits the offer (`bin/fm-vibe-worker-home.sh` seeds its
+  home without the `[update_cache]` table and with `enableUpdateChecks = false`)
+  and never adds one (checks disabled), and the owner's own home is only read, so
+  their own offers and manual `vibe update` are unchanged.
+- An offer that some other pane still shows is recognized as `Vibe update
+  prompt` by `bin/fm-composer-lib.sh` (`_fm_composer_plain_blocking_dialog`).
 - `Left`/`Right` swap the selection, which starts on "Update now", and `Enter`
   confirms. One `Right` then `Enter` selects "Continue with current version";
   verified live on 3.2.2, where the TUI then started and the installed version

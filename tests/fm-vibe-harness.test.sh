@@ -192,6 +192,81 @@ test_vibe_live_turn_footer_acknowledges_a_submit() {
 
 # --- Spawn contract ---------------------------------------------------------
 
+# The update offer a freshly launched worker used to park on is decided entirely
+# by two files in the Vibe home (docs/verification/vibe.md owns the measurement),
+# so the launch is only independent of it if the worker home it runs in owns
+# those files and never inherits a pending offer. This case exercises the helper
+# that builds that home against a stand-in owner home.
+test_vibe_worker_home_never_inherits_an_update_offer() {
+  local helper owner profile out owner_before
+  helper="$ROOT/bin/fm-vibe-worker-home.sh"
+  owner="$TMP_ROOT/owner-vibe-home"
+  profile="$TMP_ROOT/worker-vibe-home"
+  fm_test_remove_tree "$owner"
+  fm_test_remove_tree "$profile"
+  mkdir -p "$owner/logs/session" "$owner/skills" "$owner/plugin-data"
+  printf 'active_model = "stand-in"\n' > "$owner/config.toml"
+  printf 'MISTRAL_API_KEY=placeholder\n' > "$owner/.env"
+  cat > "$owner/cache.toml" <<'TOML'
+[telemetry]
+last_run_version = "3.2.2"
+
+[update_cache]
+latest_version = "99.0.0"
+stored_at_timestamp = 1
+source = "uv"
+
+[user_feedback]
+last_shown_at = 5
+TOML
+  printf '%s\n' '{"enableUpdateChecks":true,"theme":"auto"}' > "$owner/ui_startup_config.json"
+  owner_before=$(cksum "$owner/cache.toml" "$owner/ui_startup_config.json")
+
+  out=$(VIBE_HOME="$owner" "$helper" "$profile") \
+    || fail "fm-vibe-worker-home.sh failed"
+  assert_equals "$profile" "$out" "the helper must print the profile home it prepared"
+
+  python3 - "$profile" <<'PY' || fail "the worker home still carries a pending update offer or lost the owner's settings"
+import json, pathlib, sys, tomllib
+
+profile = pathlib.Path(sys.argv[1])
+cache = tomllib.loads((profile / "cache.toml").read_text())
+if "update_cache" in cache:
+    raise SystemExit(f"pending update offer inherited: {cache['update_cache']}")
+if cache.get("telemetry", {}).get("last_run_version") != "3.2.2":
+    raise SystemExit(f"telemetry was not carried over: {cache}")
+if cache.get("user_feedback", {}).get("last_shown_at") != 5:
+    raise SystemExit(f"user feedback state was not carried over: {cache}")
+startup = json.loads((profile / "ui_startup_config.json").read_text())
+if startup.get("enableUpdateChecks") is not False:
+    raise SystemExit(f"the prompt gate is still on: {startup}")
+if startup.get("theme") != "auto":
+    raise SystemExit(f"the owner's cached UI settings were dropped: {startup}")
+PY
+
+  [ -L "$profile/config.toml" ] || fail "the owner's config.toml is not shared into the worker home"
+  assert_equals 'MISTRAL_API_KEY=placeholder' "$(cat "$profile/.env")" \
+    "the owner's credentials are not readable through the worker home"
+  [ -d "$profile/logs/session" ] || fail "session journals are not shared, so --resume cannot find a worker's session"
+  assert_equals "$owner_before" "$(cksum "$owner/cache.toml" "$owner/ui_startup_config.json")" \
+    "preparing the worker home modified the owner's own Vibe home"
+
+  # Idempotent on relaunch, picks up a source entry that appears later, and
+  # drops an offer even if some other run wrote one into the profile.
+  printf '[hooks]\n' > "$owner/hooks.toml"
+  printf '[update_cache]\nlatest_version = "99.0.0"\n' >> "$profile/cache.toml"
+  VIBE_HOME="$owner" "$helper" "$profile" >/dev/null \
+    || fail "the helper failed on a second launch"
+  [ -L "$profile/hooks.toml" ] || fail "a source entry created after the first launch was not shared"
+  python3 - "$profile/cache.toml" <<'PY' || fail "a pending update offer survived a relaunch"
+import sys, tomllib
+
+cache = tomllib.loads(open(sys.argv[1]).read())
+assert "update_cache" not in cache, cache
+PY
+  pass "fm-vibe-worker-home: a worker home owns the update state and shares everything else"
+}
+
 test_vibe_spawn_is_tmux_only_and_carries_the_brief() {
   local launch_arm
   launch_arm=$(grep -n '^  vibe) printf' "$SPAWN")
@@ -205,9 +280,16 @@ test_vibe_spawn_is_tmux_only_and_carries_the_brief() {
   assert_contains "$launch_arm" 'launch-brief' "vibe launch does not carry the brief as its initial prompt"
   assert_contains "$launch_arm" '-u VIBE_SESSION' "vibe launch did not clear an inherited vibe marker"
   assert_contains "$launch_arm" '-u CLAUDECODE' "vibe launch did not clear an inherited claude marker"
+  assert_contains "$launch_arm" 'VIBE_HOME=__VIBEHOME__' "vibe launch does not run in the dedicated worker home"
+  assert_contains "$launch_arm" 'VIBE_ENABLE_UPDATE_CHECKS=false' "vibe launch does not disable update checks"
+  assert_contains "$launch_arm" 'VIBE_ENABLE_AUTO_UPDATE=false' "vibe launch leaves an automatic update possible"
+  grep -q 'fm-vibe-worker-home.sh' "$SPAWN" \
+    || fail "fm-spawn never materializes the dedicated vibe worker home"
 
+  # shellcheck disable=SC2016 # The pattern quotes production shell, not this shell.
   grep -q 'HARNESS" = vibe ] && \[ "$BACKEND" != tmux ]' "$SPAWN" \
     || fail "fm-spawn does not restrict vibe to the tmux backend"
+  # shellcheck disable=SC2016 # As above: the pattern is production source text.
   grep -q 'HARNESS" = hermes ] || \[ "$HARNESS" = vibe ]' "$SPAWN" \
     || fail "fm-spawn does not refuse a vibe secondmate launch"
   pass "fm-spawn: vibe is tmux-only, trusted, auto-approved, and carries the brief"
@@ -247,5 +329,6 @@ test_vibe_control_mechanics_are_the_verified_ones
 test_vibe_live_turn_footer_acknowledges_a_submit
 test_vibe_spawn_is_tmux_only_and_carries_the_brief
 test_vibe_marker_cannot_rename_another_launch
+test_vibe_worker_home_never_inherits_an_update_offer
 
 echo "all fm-vibe-harness tests passed"
