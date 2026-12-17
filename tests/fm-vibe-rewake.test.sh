@@ -89,14 +89,50 @@ SH
 # Starts the fake vibe session on this home and runs one arm from inside it,
 # exactly as the installed hook does: the session's own process writes the
 # session lock, and the hook environment carries no TMUX_PANE.
-run_arm() {  # <session-id>
-  local cmd
-  cmd='printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"; "'"$REW"'" arm "$FM_SESSION"'
+run_arm() {  # <session-id> [kind] [lock-setup snippet] [post-arm snippet]
+  local cmd lockcmd
+  # shellcheck disable=SC2016 # The snippet is expanded in the session shell, not here.
+  lockcmd=${3:-'printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"'}
+  cmd="$lockcmd"'; "'"$REW"'" arm "'"$1"'" "'"${2:-turn_completed}"'"'
+  # shellcheck disable=SC2016 # As above: the post-arm snippet runs in the session.
+  [ -z "${4:-}" ] || cmd="$cmd"';'"$4"
   env -u TMUX_PANE -u TMUX \
     FM_HOME="$WORK/home" FM_STATE_OVERRIDE="$WORK/home/state" \
-    FM_SESSION="$1" \
     PATH="$FM_TEST_FAKEBIN:$PATH" \
     "$VIBE_BIN" -c "$cmd" >/dev/null 2>&1
+}
+
+# A pid that is certainly gone: a process this suite started and reaped.
+dead_pid() {
+  local pid
+  sleep 0.01 &
+  pid=$!
+  wait "$pid" 2>/dev/null || true
+  printf '%s\n' "$pid"
+}
+
+stop_session() {  # <session-id>
+  env FM_HOME="$WORK/home" FM_STATE_OVERRIDE="$WORK/home/state" \
+    "$REW" stop "$1" >/dev/null 2>&1 || true
+}
+
+status_field() {  # <field> -> the recorded value, or empty
+  env FM_HOME="$WORK/home" FM_STATE_OVERRIDE="$WORK/home/state" \
+    "$REW" status 2>/dev/null | sed -n "s/^$1: //p"
+}
+
+# The arm returns before the detached rewaker has finished its own startup, so a
+# case that asserts liveness polls the recorded state instead of racing it.
+wait_for_status() {  # <field> <prefix> <seconds>
+  local field=$1 prefix=$2 limit=$3 i=0 value=
+  while [ "$i" -lt $((limit * 10)) ]; do
+    value=$(status_field "$field")
+    case "$value" in "$prefix"*) printf '%s\n' "$value"; return 0 ;; esac
+    sleep 0.1
+    i=$((i + 1))
+  done
+  printf '%s\n' "$value"
+  return 1
 }
 
 channel_pane() {
@@ -226,6 +262,7 @@ test_explicit_tmux_pane_still_wins() {
   [ -n "$pane" ] || fail "fixture broken: no pane id"
 
   local cmd
+  # shellcheck disable=SC2016 # The snippet is expanded in the session shell, not here.
   cmd='printf "%s\n" "$PPID" > "$FM_HOME/state/.lock"; "'"$REW"'" arm "$FM_SESSION"'
   env TMUX_PANE="$pane" \
     FM_HOME="$WORK/home" FM_STATE_OVERRIDE="$WORK/home/state" \
@@ -239,9 +276,145 @@ test_explicit_tmux_pane_still_wins() {
   pass "vibe rewake: an explicit TMUX_PANE still resolves the channel"
 }
 
+
+# A machine reboot kills the session that owned the lock but leaves state/.lock
+# naming its pid. That dead owner must never leave supervision off: the next arm
+# from a live session reclaims the lock and records the takeover, instead of
+# returning silently as it did through 28 hours of finished work.
+test_a_dead_lock_owner_is_reclaimed_and_recorded() {
+  make_home dead-lock
+  VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+  tmux -L "$SOCKET" new-session -d -s deadlock -x 120 -y 40 -c "$HOME_DIR" 'sleep 3000'
+  local dead lockpid
+  dead=$(dead_pid)
+
+  # shellcheck disable=SC2016 # Both snippets run in the session shell, not here.
+  run_arm vibesession-dead turn_completed \
+    "printf '%s\\n' $dead > \"\$FM_HOME/state/.lock\"" \
+    'printf "%s\\n" "$PPID" > "$FM_HOME/state/.session-pid"'
+
+  lockpid=$(cat "$WORK/home/state/.lock" 2>/dev/null || true)
+  [ -n "$lockpid" ] || fail "the arm left no session lock at all"
+  [ "$lockpid" != "$dead" ] \
+    || fail "the arm left state/.lock naming the dead pid $dead, so supervision stays off"
+  assert_equals "$(cat "$WORK/home/state/.session-pid" 2>/dev/null)" "$lockpid" \
+    "the reclaimed lock must name the session that reclaimed it"
+  case "$(queued_wakes)" in
+    *vibe-rewake-lock-reclaimed*) ;;
+    *) fail "a lock takeover was not recorded as a durable trace: $(queued_wakes)" ;;
+  esac
+  wait_for_status rewaker running 10 >/dev/null \
+    || fail "no supervision process started after the lock was reclaimed: $(status_field rewaker)"
+  stop_session vibesession-dead
+  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  pass "vibe rewake: a dead lock owner is reclaimed and the takeover is recorded"
+}
+
+# Reclaiming must not weaken ownership: a lock held by a different LIVE harness
+# session is still refused, and its pid is left exactly as recorded.
+test_a_live_foreign_lock_owner_is_not_reclaimed() {
+  make_home foreign-lock
+  VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+  tmux -L "$SOCKET" new-session -d -s foreign -x 120 -y 40 -c "$HOME_DIR" 'sleep 3000'
+  local foreign i=0
+  "$FM_TEST_FAKEBIN/vibe" -c 'sleep 60' &
+  foreign=$!
+  while [ "$i" -lt 50 ] && [ "$(ps -o comm= -p "$foreign" 2>/dev/null | tr -d ' ')" != vibe ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  assert_equals "vibe" "$(ps -o comm= -p "$foreign" 2>/dev/null | tr -d ' ')" \
+    "fixture broken: the foreign session process did not come up"
+
+  run_arm vibesession-foreign session_start "printf '%s\\n' $foreign > \"\$FM_HOME/state/.lock\""
+
+  assert_equals "$foreign" "$(cat "$WORK/home/state/.lock" 2>/dev/null)" \
+    "a live session's lock was taken over by another session"
+  case "$(queued_wakes)" in
+    *vibe-rewake-lock-*) fail "a live owner refusal was recorded as a lock loss: $(queued_wakes)" ;;
+  esac
+  assert_equals "stopped" "$(status_field rewaker)" \
+    "another live owner's lock must not start a second supervision process"
+  kill "$foreign" 2>/dev/null || true
+  wait "$foreign" 2>/dev/null || true
+  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  pass "vibe rewake: a live foreign lock owner is still refused, never reclaimed"
+}
+
+# An empty queue with nothing in flight used to make the arm return without
+# starting anything, so nothing ever classified the work that then finished. The
+# classification cycle must run at session start whatever is pending.
+test_an_empty_queue_at_session_start_still_classifies() {
+  make_home empty-start
+  VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+  tmux -L "$SOCKET" new-session -d -s emptystart -x 120 -y 40 -c "$HOME_DIR" 'sleep 3000'
+
+  run_arm vibesession-empty session_start
+
+  assert_equals "" "$(queued_wakes)" \
+    "fixture broken: this case needs an empty wake queue with nothing in flight"
+  wait_for_status rewaker running 10 >/dev/null \
+    || fail "no supervision process started for an empty home: $(status_field rewaker)"
+  wait_for_status watch running 15 >/dev/null \
+    || fail "the classification cycle is not running with an empty queue: $(status_field watch)"
+  stop_session vibesession-empty
+  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  pass "vibe rewake: an empty queue at session start still runs the classification cycle"
+}
+
+# The reboot rehearsal end to end: a dead owner's lock, an empty queue, no task
+# in flight, and no turn ever ending. Supervision must come back from the
+# session-start arm alone.
+test_a_simulated_reboot_resumes_supervision_without_a_turn() {
+  make_home reboot
+  VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+  tmux -L "$SOCKET" new-session -d -s reboot -x 120 -y 40 -c "$HOME_DIR" 'sleep 3000'
+  local dead lockpid
+  dead=$(dead_pid)
+
+  run_arm vibesession-reboot session_start "printf '%s\\n' $dead > \"\$FM_HOME/state/.lock\""
+
+  lockpid=$(cat "$WORK/home/state/.lock" 2>/dev/null || true)
+  [ "$lockpid" != "$dead" ] || fail "the rebooted session kept the dead owner's lock"
+  wait_for_status rewaker running 10 >/dev/null \
+    || fail "supervision did not restart after the simulated reboot: $(status_field rewaker)"
+  wait_for_status watch running 15 >/dev/null \
+    || fail "the classification cycle did not restart after the simulated reboot: $(status_field watch)"
+  case "$(queued_wakes)" in
+    *vibe-rewake-lock-reclaimed*) ;;
+    *) fail "the restart was not recorded durably: $(queued_wakes)" ;;
+  esac
+  stop_session vibesession-reboot
+  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  pass "vibe rewake: a simulated reboot resumes supervision without any turn ending"
+}
+
+# Every refusal that leaves supervision off is reported once, so the loss can
+# never again be invisible.
+test_an_unusable_lock_is_reported_once_instead_of_silently() {
+  make_home bad-lock
+  VIBE_BIN="$FM_TEST_FAKEBIN/vibe"
+  tmux -L "$SOCKET" new-session -d -s badlock -x 120 -y 40 -c "$HOME_DIR" 'sleep 3000'
+
+  run_arm vibesession-bad turn_completed "printf 'not-a-pid\\n' > \"\$FM_HOME/state/.lock\""
+  run_arm vibesession-bad turn_completed "printf 'not-a-pid\\n' > \"\$FM_HOME/state/.lock\""
+
+  assert_equals "1" "$(grep -c 'vibe-rewake-lock-unreadable' <<<"$(queued_wakes)")" \
+    "an unusable lock must be reported exactly once, not silently and not repeatedly"
+  assert_equals "not-a-pid" "$(cat "$WORK/home/state/.lock" 2>/dev/null)" \
+    "an unusable lock must be reported, never rewritten"
+  tmux -L "$SOCKET" kill-server 2>/dev/null || true
+  pass "vibe rewake: an unusable lock is reported once instead of refusing silently"
+}
+
 test_idle_home_pane_is_the_channel
 test_plain_shell_on_the_home_is_not_a_session
 test_two_candidate_panes_refuse
 test_home_with_whitespace_resolves_channel
 test_all_host_shells_are_not_sessions
 test_explicit_tmux_pane_still_wins
+test_a_dead_lock_owner_is_reclaimed_and_recorded
+test_a_live_foreign_lock_owner_is_not_reclaimed
+test_an_empty_queue_at_session_start_still_classifies
+test_a_simulated_reboot_resumes_supervision_without_a_turn
+test_an_unusable_lock_is_reported_once_instead_of_silently

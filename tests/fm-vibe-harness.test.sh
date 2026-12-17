@@ -286,8 +286,10 @@ test_vibe_spawn_is_tmux_only_and_carries_the_brief() {
   grep -q 'fm-vibe-worker-home.sh' "$SPAWN" \
     || fail "fm-spawn never materializes the dedicated vibe worker home"
 
+  # shellcheck disable=SC2016 # The pattern quotes production shell, not this shell.
   grep -q 'HARNESS" = vibe ] && \[ "$BACKEND" != tmux ]' "$SPAWN" \
     || fail "fm-spawn does not restrict vibe to the tmux backend"
+  # shellcheck disable=SC2016 # As above: the pattern is production source text.
   grep -q 'HARNESS" = hermes ] || \[ "$HARNESS" = vibe ]' "$SPAWN" \
     || fail "fm-spawn does not refuse a vibe secondmate launch"
   pass "fm-spawn: vibe is tmux-only, trusted, auto-approved, and carries the brief"
