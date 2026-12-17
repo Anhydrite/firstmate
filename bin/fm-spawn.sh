@@ -3228,15 +3228,22 @@ launch_template() {
   # foreign harness marker is cleared at this boundary because vibe publishes
   # VIBE_SESSION=1 without scrubbing an inherited CLAUDECODE, so a vibe worker
   # launched from a claude primary must not be read as claude.
-  # VIBE_ENABLE_UPDATE_CHECKS=false is the one launch-time suppression of
-  # vibe's pre-TUI update offer: with it the background update check never runs
-  # (cli-rust/src/event_handler.rs spawn_background_update_check), so no pending
-  # version is ever cached for the next launch to prompt about. It cannot
-  # suppress an offer a previous run already cached - that startup dialog is
-  # rendered before the config is read - so bin/fm-wedge-recover.sh answers
-  # such an offer instead, and only ever with Continue (bin/fm-control-lib.sh
+  # VIBE_HOME pins the dedicated worker home bin/fm-vibe-worker-home.sh
+  # materializes, and the two variables beside it keep this run's own config
+  # free of update checks. Together they are what makes a launch independent of
+  # vibe's pre-TUI update offer ("A new Vibe release is available"): that dialog
+  # is rendered before the launch environment's config is read, from
+  # `[update_cache]` in `$VIBE_HOME/cache.toml` and the cached
+  # `enableUpdateChecks` in `$VIBE_HOME/ui_startup_config.json`, so no variable
+  # alone can suppress an offer the owner's own session already cached. The
+  # profile home owns those two files, so a worker never inherits a pending
+  # offer and its disabled checks stop the background check from caching one
+  # (cli-rust/src/event_handler.rs spawn_background_update_check). The owner's
+  # home is only read, so their own prompts and manual `vibe update` still work;
+  # bin/fm-wedge-recover.sh keeps answering an offer that some non-worker pane
+  # shows, always with Continue (bin/fm-control-lib.sh
   # fm_control_dialog_safe_choice_key).
-  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION VIBE_ENABLE_UPDATE_CHECKS=false FM_VIBE_HARNESS=vibe __VIBEBIN__ __VIBERESUME__--trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
+  vibe) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u FM_HERMES_HARNESS -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u VIBE_SESSION VIBE_HOME=__VIBEHOME__ VIBE_ENABLE_UPDATE_CHECKS=false VIBE_ENABLE_AUTO_UPDATE=false FM_VIBE_HARNESS=vibe __VIBEBIN__ __VIBERESUME__--trust --auto-approve __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
   # Its turn-end signal is a globally configured Stop hook plus a guarded
@@ -8046,6 +8053,11 @@ vibe)
   VIBE_RESUME_FLAG=
   [ -z "${VIBE_RESUME_ID:-}" ] \
     || VIBE_RESUME_FLAG="--resume $(shell_quote "$VIBE_RESUME_ID") "
+  VIBE_WORKER_HOME=$("$FM_ROOT/bin/fm-vibe-worker-home.sh" "$STATE_REAL/vibe-worker-home") || {
+    echo "error: could not prepare this home's dedicated vibe worker home; a launch without it can park on vibe's update dialog" >&2
+    exit 1
+  }
+  LAUNCH=${LAUNCH//__VIBEHOME__/"$(shell_quote "$VIBE_WORKER_HOME")"}
   LAUNCH=${LAUNCH//__VIBERESUME__/$VIBE_RESUME_FLAG}
   LAUNCH=${LAUNCH//__VIBEBIN__/"$(shell_quote "$VIBE_BIN")"}
   ;;

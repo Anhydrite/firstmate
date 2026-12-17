@@ -67,6 +67,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-vibe-hook.sh`        | Surgically install, remove, or keep current Vibe's guarded machine-level event hooks and their receiver |
 | `fm-vibe-rewake.sh`      | Own Vibe hook-mode supervision from a detached rewaker: a tracked watcher cycle that classifies events into the wake queue, and delivery of that wake into the idle tmux pane |
+| `fm-vibe-worker-home.sh` | Materialize the dedicated Vibe home a worker launch runs in, so no launch can inherit or show Vibe's update offer while sharing the owner's credentials, config, and session journals |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |
