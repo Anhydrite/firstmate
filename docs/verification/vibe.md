@@ -243,6 +243,13 @@ timeout = 5.0
 description = "Arm Firstmate wake delivery when a turn ends, and record a failed turn"
 
 [[hooks]]
+name = "firstmate-vibe-session-start"
+type = "session_start"
+command = 'bash "$HOME/.vibe/fm-firstmate-hook.sh"'
+timeout = 5.0
+description = "Start Firstmate supervision when a session opens, so a reboot needs no turn to end"
+
+[[hooks]]
 name = "firstmate-vibe-session-end"
 type = "session_end"
 command = 'bash "$HOME/.vibe/fm-firstmate-hook.sh"'
@@ -370,6 +377,8 @@ lock. A stale region (after an update that changes the registered hooks) or a
 stale receiver is refreshed instead, and the captain's own hooks outside the
 marked region stay byte-identical.
 
+The `firstmate-vibe-session-start` region was added on 2026-12-16 to close the reboot silence described below, so a capture taken before that date shows only the two earlier blocks.
+
 `bin/fm-vibe-rewake.sh status` reports the same channel, delivery-rewaker and classification-cycle liveness, and queue shape that these captures show, and `tests/fm-vibe-hook.test.sh` pins the installer
 region, `ensure`'s install/refresh/silent/refused outcomes, the session-start
 diagnostic and repair, the receiver's silence and home scoping, one delivery per
@@ -442,3 +451,37 @@ Each idle second before the append produced no wake, so an in-progress status li
 
 `tests/fm-vibe-hook.test.sh` pins the loop without a real Vibe session: `fm-vibe-rewake: a worker's done: line typed while the session is idle is classified and delivered` (a primed status file stays quiet, one appended `done:` line is classified into the queue and typed exactly once) and `fm-vibe-rewake: a session close leaves no supervision cycle behind` (the watcher the rewaker started is gone after the close).
 It also pins the durable `vibe-rewake-watch` wake on bounded watcher failures, its delivery before the rewaker stands down, the restart start-failure path, and that a lock change during delivery leaves a successor watch alone; `tests/fm-vibe-rewake.test.sh` pins the home-directory pane resolution, plain-shell rejection, ambiguity refusal, explicit-`TMUX_PANE` precedence, and whitespace-safe home paths.
+
+## Reboot silence, measured and closed (2026-12-16)
+
+After the machine restarted at 2026-12-16T11:02Z, supervision stayed silent for about 28 hours: seven tasks finished and no wake reached the captain.
+The measured cause was three design gaps, not one incident, and each is now closed by behavior rather than by a retry.
+All three are pinned by `tests/fm-vibe-rewake.test.sh`, which drives the real arm through a fake `vibe` process over a real private tmux server.
+
+1. `state/.lock` still named pid `1581528`, which the reboot had killed, and the arm only asked whether the lock was already this session's, so every arm returned silently.
+   The arm now reclaims a dead or otherwise reclaimable owner through `bin/fm-lock.sh` - which still refuses a different live session - and records the takeover as one durable `vibe-rewake-lock-reclaimed` check wake.
+2. Arming depended on a turn-end event, and after a reboot no turn ends until the captain speaks, so nothing arming never happened.
+   `bin/fm-vibe-hook.sh` now also registers a `session_start` hook, so supervision starts when the session opens.
+3. The arm only started the classification cycle when something was already pending, so an empty queue with no work in flight meant nobody classified the work that then finished.
+   The rewaker keeps its classification cycle for as long as the session lives, whatever is pending.
+
+Each case was run against the unmodified script (`git checkout` of the branch base) and against the fix, in isolation:
+
+```
+--- dead lock owner reclaimed
+not ok - the arm left state/.lock naming the dead pid 947156, so supervision stays off
+ok - vibe rewake: a dead lock owner is reclaimed and the takeover is recorded
+--- live foreign lock owner (guard regression, passes both ways)
+ok - vibe rewake: a live foreign lock owner is still refused, never reclaimed
+--- empty queue at session start
+not ok - no supervision process started for an empty home: stopped
+ok - vibe rewake: an empty queue at session start still runs the classification cycle
+--- simulated reboot, no turn ever ending
+not ok - the rebooted session kept the dead owner's lock
+ok - vibe rewake: a simulated reboot resumes supervision without any turn ending
+--- unusable lock reported once
+not ok - an unusable lock must be reported exactly once, not silently and not repeatedly (expected '1', got '0')
+ok - vibe rewake: an unusable lock is reported once instead of refusing silently
+```
+
+The verifier must see, in the live path, `state/.lock` naming the current session and `bin/fm-vibe-rewake.sh status` reporting `rewaker: running` and `watch: running` for a home whose queue is empty.

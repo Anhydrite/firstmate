@@ -32,6 +32,14 @@ BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 export FM_BACKEND_CMUX_BUNDLE_BIN="$TMP_ROOT/no-bundled-cmux"
 
+# The Vibe supervision-hook check reads $HOME/.vibe, so this suite runs under its
+# own HOME carrying a current install: a developer's machine configuration must
+# never decide these expected outputs.
+FM_TEST_USERHOME="$TMP_ROOT/userhome"
+mkdir -p "$FM_TEST_USERHOME/.vibe"
+HOME="$FM_TEST_USERHOME" "$ROOT/bin/fm-vibe-hook.sh" ensure >/dev/null 2>&1 || true
+export HOME="$FM_TEST_USERHOME"
+
 # Hermetic runtime-backend detection. These cases pin the backend per-home via
 # config/backend; the dev shell's ambient runtime markers ($TMUX inside tmux,
 # HERDR_ENV inside herdr, CMUX_* inside a cmux terminal, PASEO_AGENT_ID inside a

@@ -106,11 +106,11 @@ HOOK_HEADER = b"#!/usr/bin/env bash\n# Firstmate Vibe hook receiver."
 HOOK_BYTES = b'''#!/usr/bin/env bash
 # Firstmate Vibe hook receiver. Installed by bin/fm-vibe-hook.sh - do not edit.
 #
-# Vibe runs `notification` and `session_end` hooks in the background and reports a
-# failing hook's stderr in the conversation, so every path here is silent and
-# exits 0. It acts only for a single-root Firstmate home, identified from the
-# payload's cwd, and bin/fm-vibe-rewake.sh then proves this process runs inside the
-# session that holds that home's lock.
+# Vibe runs `notification`, `session_start`, and `session_end` hooks outside a turn,
+# and reports a failing hook's stderr in the conversation, so every path here is
+# silent and exits 0. It acts only for a single-root Firstmate home, identified
+# from the payload's cwd, and bin/fm-vibe-rewake.sh then proves this process runs
+# inside the session that holds that home's lock.
 set +e
 exec >/dev/null 2>&1
 payload=$(cat) || exit 0
@@ -118,7 +118,7 @@ payload=$(cat) || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 event=$(printf '%s' "$payload" | jq -er '.hook_event_name | select(type == "string")') || exit 0
 case "$event" in
-  notification | session_end) : ;;
+  notification | session_start | session_end) : ;;
   *) exit 0 ;;
 esac
 session=$(printf '%s' "$payload" | jq -r '.session_id // ""') || exit 0
@@ -144,6 +144,12 @@ done
 case "$event" in
   session_end)
     FM_HOME=$home "$home/bin/fm-vibe-rewake.sh" stop "$session"
+    ;;
+  session_start)
+    # Supervision starts when the session opens, not when a turn first ends: after
+    # a machine reboot no turn ends until the captain speaks, so a turn-end-only
+    # arm left the home unclassified for as long as the silence lasted.
+    FM_HOME=$home "$home/bin/fm-vibe-rewake.sh" arm "$session" session_start
     ;;
   notification)
     kind=$(printf '%s' "$payload" | jq -r '.notification_type // ""') || exit 0
@@ -233,6 +239,13 @@ def block(marker: bytes) -> bytes:
             b'command = \'bash "$HOME/.vibe/fm-firstmate-hook.sh"\'',
             b"timeout = 5.0",
             b'description = "Arm Firstmate wake delivery when a turn ends, and record a failed turn"',
+            b"",
+            b"[[hooks]]",
+            b'name = "firstmate-vibe-session-start"',
+            b'type = "session_start"',
+            b'command = \'bash "$HOME/.vibe/fm-firstmate-hook.sh"\'',
+            b"timeout = 5.0",
+            b'description = "Start Firstmate supervision when a session opens, so a reboot needs no turn to end"',
             b"",
             b"[[hooks]]",
             b'name = "firstmate-vibe-session-end"',

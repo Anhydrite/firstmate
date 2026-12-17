@@ -42,6 +42,13 @@
 # pane or a plain shell pane is refused, never chosen by guesswork, and only a
 # home with no candidate pane queues the durable `check vibe-rewake-channel`.
 #
+# The classification cycle is NOT gated on supervision already being needed.
+# The measured 28-hour silence after a machine reboot had an empty queue and no
+# task in flight, so every path that asked "is supervision needed?" answered no,
+# nobody classified the work that had just finished, and the home stayed dark.
+# A live session therefore keeps one classification cycle running for as long as
+# it lives, whatever is or is not pending.
+#
 # The cycle is bounded by this process's own lifetime, which is bounded by the
 # session: the rewaker is stopped on delivery, on stand-down, and by the
 # session_end hook. Delivery and every stand-down that still owns the session
@@ -51,12 +58,14 @@
 # and leaves the successor's cycle alone.
 #
 # Usage:
-#   fm-vibe-rewake.sh arm <session-id> [turn_completed|turn_failed]
-#       Called by the installed Vibe hook. Records this session's delivery
-#       channel (its tmux pane, its Vibe session id, its session-lock owner) and
-#       arms one detached rewaker when supervision still has something to
-#       deliver. Does nothing, silently, unless the calling process runs inside
-#       the session that holds this home's session lock.
+#   fm-vibe-rewake.sh arm <session-id> [turn_completed|turn_failed|session_start]
+#       Called by the installed Vibe hook at a turn end and when a session opens.
+#       Records this session's delivery channel (its tmux pane, its Vibe session
+#       id, its session-lock owner) and arms one detached rewaker. A lock whose
+#       owner is dead is reclaimed here, through bin/fm-lock.sh, so a reboot can
+#       never leave supervision off; every refusal that would leave this home
+#       unsupervised queues one durable check wake naming the reason instead of
+#       returning silently. Does nothing, silently, only away mode.
 #   fm-vibe-rewake.sh stop <session-id>
 #       Called by the installed session_end hook: stands the session's rewaker
 #       down and clears its channel.
@@ -71,7 +80,7 @@
 #
 # The rewaker stands down, stopping its own tracked children, as soon as the
 # recorded lock owner changes or dies, away mode starts, the channel moves to
-# another session or pane, the pane disappears, or nothing is left to deliver.
+# another session or pane, or the pane disappears.
 # It delivers at most one wake shape per arming: the exact oldest-queued row and
 # row count it delivered are recorded in the channel, so a turn that ends without
 # acknowledging a wake does not re-wake the session for the same rows.
@@ -89,7 +98,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
-GRACE=${FM_GUARD_GRACE:-300}
 CHANNEL="$STATE/.vibe-rewake-channel"
 PIDFILE="$STATE/.vibe-rewake.pid"
 LOG="$STATE/.vibe-rewake.log"
@@ -112,12 +120,10 @@ case "$PANE_CHECK_SECS" in '' | *[!0-9]* | 0) PANE_CHECK_SECS=15 ;; esac
 PANE_CHECK_TICKS=$((PANE_CHECK_SECS / POLL))
 [ "$PANE_CHECK_TICKS" -ge 1 ] || PANE_CHECK_TICKS=1
 
-WAKE_TEXT='firstmate: a supervision wake is queued for this home. Run bin/fm-wake-drain.sh, handle every entry it prints, then run the exact WAKE_ACK_REQUIRED --ack-through command. The turn-end hook owns continuity, so do not run bin/fm-watch.sh or bin/fm-watch-arm.sh.'
+WAKE_TEXT='firstmate: a supervision wake is queued for this home. Run bin/fm-wake-drain.sh, handle every entry it prints, then run the exact WAKE_ACK_REQUIRED --ack-through command. The session and turn-end hooks own continuity, so do not run bin/fm-watch.sh or bin/fm-watch-arm.sh.'
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-supervision-lib.sh
-. "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -155,7 +161,7 @@ valid_pane() {
 # those in its own tmux session, in this very directory - so only a pane whose
 # current command is not a shell counts.
 delivery_pane_by_home() {  # <dir>
-  local dir=${1%/} panes pane_id cmd path match= count=0
+  local dir=${1%/} panes pane_id cmd path match='' count=0
   command -v tmux >/dev/null 2>&1 || return 1
   panes=$(tmux list-panes -a -F $'#{pane_id}\t#{pane_current_command}\t#{pane_current_path}' 2>/dev/null) || return 1
   [ -n "$panes" ] || return 1
@@ -482,7 +488,10 @@ session_still_ours() {
   fm_session_pid_alive "$RUN_LOCK_PID" || return 1
   [ "$(fm_session_pid_identity "$RUN_LOCK_PID" 2>/dev/null)" = "$RUN_LOCK_IDENTITY" ] || return 1
   [ ! -e "$STATE/.afk" ] || return 1
-  fm_supervision_needed "$STATE" "$GRACE" || [ -s "$FM_WAKE_QUEUE" ]
+  # Nothing here asks whether supervision is needed: a session that exists keeps
+  # its classification cycle, so work that finishes while the queue is empty and
+  # nothing is in flight still becomes a wake.
+  return 0
 }
 
 run_cleanup() {
@@ -597,32 +606,104 @@ cmd_stop() {
   exit 0
 }
 
+# --- arm refusals -------------------------------------------------------------
+
+# An arm refusal that leaves this home without supervision must never be silent:
+# the measured 28-hour silence was produced by arm paths returning quietly, so
+# nobody could ever observe that supervision was off. Queue one durable check
+# wake naming the reason, at most once per reason, and log it. The queue is the
+# authority for "already reported": a row for this key that is still unread
+# means the loss is already recorded and awaiting handling.
+arm_refusal() {  # <key> <reason>
+  local key=$1 reason=$2
+  log "arm: refused ($reason)"
+  fm_wake_queued_keys check 2>/dev/null | grep -Fx "$key" >/dev/null 2>&1 && return 0
+  fm_wake_append check "$key" \
+    "check: vibe supervision is not running ($reason); inspect state/.vibe-rewake.log and bin/fm-vibe-rewake.sh status" \
+    >/dev/null 2>&1 || true
+}
+
+# Make this session the recorded lock owner before anything is armed.
+#
+# The measured reboot failure: state/.lock kept naming a pid the boot had
+# killed, and this path only asked whether the lock was ALREADY this session's,
+# so every arm refused and supervision never restarted. A live session therefore
+# reclaims a lock whose owner is dead or otherwise reclaimable, through
+# bin/fm-lock.sh, which owns takeover semantics - it replaces such an owner under
+# its claim lock and still refuses a different live session, so the ownership
+# guard is unchanged. The takeover itself is recorded as one durable trace wake.
+# A live foreign owner is not an outage for this home (it is supervising it), so
+# that case stays a log line.
+arm_own_session_lock() {  # <session>
+  local session=$1 lock_pid
+  fm_session_lock_owned_by_self "$STATE" && return 0
+  lock_pid=$(lock_pid_now)
+  if [ -n "$lock_pid" ] && ! fm_session_pid_valid "$lock_pid"; then
+    arm_refusal vibe-rewake-lock-unreadable \
+      "state/.lock records an owner that is not a usable pid ($(printf '%s' "$lock_pid" | fm_wake_clean_field))"
+    return 1
+  fi
+  if fm_session_lock_pid_blocks_reclaim "$lock_pid"; then
+    log "arm: another live session holds state/.lock pid=$lock_pid session=$session"
+    return 1
+  fi
+  if [ ! -x "$SCRIPT_DIR/fm-lock.sh" ] || ! "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1; then
+    arm_refusal vibe-rewake-lock-unclaimed \
+      "state/.lock (pid ${lock_pid:-none}) could not be reclaimed by this session"
+    return 1
+  fi
+  if ! fm_session_lock_owned_by_self "$STATE"; then
+    arm_refusal vibe-rewake-lock-unclaimed \
+      "state/.lock was reclaimed but does not name this session"
+    return 1
+  fi
+  log "arm: reclaimed session lock from pid ${lock_pid:-none} session=$session"
+  if ! fm_wake_queued_keys check 2>/dev/null | grep -Fx vibe-rewake-lock-reclaimed >/dev/null 2>&1; then
+    fm_wake_append check vibe-rewake-lock-reclaimed \
+      "check: this home's session lock named ${lock_pid:-no pid}, which no live session owned; session $session reclaimed it and restarted supervision without waiting for a turn to end" \
+      >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 cmd_arm() {
   local session=${1:-} kind=${2:-turn_completed} pane lock_pid delivered
-  valid_session "$session" || exit 0
-  [ -d "$STATE" ] && [ ! -L "$STATE" ] || exit 0
+  valid_session "$session" || {
+    arm_refusal vibe-rewake-session "the Vibe hook reported no usable session id"
+    exit 0
+  }
+  if [ ! -d "$STATE" ] || [ -L "$STATE" ]; then
+    # There is no home to record into, so the log is the only evidence available.
+    log "arm: refused (this home has no usable state directory at $STATE) session=$session"
+    exit 0
+  fi
+  # Away mode is the one deliberate stand-down: the away daemon owns supervision,
+  # so this is not a loss to report.
   [ ! -e "$STATE/.afk" ] || exit 0
-  fm_session_lock_owned_by_self "$STATE" || exit 0
-  lock_pid=$(lock_pid_now)
-  fm_session_pid_valid "$lock_pid" || exit 0
-  case "$kind" in turn_failed) log "arm: turn_failed session=$session" ;; *) kind=turn_completed ;; esac
+  case "$kind" in
+    turn_failed) log "arm: turn_failed session=$session" ;;
+    session_start) log "arm: session_start session=$session" ;;
+    *) kind=turn_completed ;;
+  esac
   if [ "$kind" = turn_failed ] \
     && ! fm_wake_queued_keys check 2>/dev/null | grep -Fx vibe-turn-failed >/dev/null 2>&1; then
     fm_wake_append check vibe-turn-failed \
       "check: vibe session $session reported a failed turn; inspect the session before relying on supervision" \
       >/dev/null 2>&1 || true
   fi
+  arm_own_session_lock "$session" || exit 0
+  lock_pid=$(lock_pid_now)
+  fm_session_pid_valid "$lock_pid" || {
+    arm_refusal vibe-rewake-lock-unreadable "state/.lock records an owner that is not a usable pid"
+    exit 0
+  }
   pane=${TMUX_PANE:-}
   if ! valid_pane "$pane"; then
     pane=$(delivery_pane_by_home "$FM_HOME") || pane=
   fi
   if ! valid_pane "$pane"; then
-    log "arm: no tmux pane in the hook environment; delivery unavailable session=$session"
-    if ! fm_wake_queued_keys check 2>/dev/null | grep -Fx vibe-rewake-channel >/dev/null 2>&1; then
-      fm_wake_append check vibe-rewake-channel \
-        "check: vibe session $session has no tmux pane in its hook environment, so a queued wake cannot be delivered into it; run this session in a tmux pane" \
-        >/dev/null 2>&1 || true
-    fi
+    arm_refusal vibe-rewake-channel \
+      "vibe session $session has no tmux pane in its hook environment, so a queued wake cannot be delivered into it; run this session in a tmux pane"
     exit 0
   fi
   delivered=
@@ -630,9 +711,16 @@ cmd_arm() {
     && [ "$(channel_get pane 2>/dev/null)" = "$pane" ]; then
     delivered=$(channel_get delivered 2>/dev/null) || delivered=
   fi
-  channel_write "$session" "$pane" "$lock_pid" "$delivered" || exit 0
-  fm_supervision_needed "$STATE" "$GRACE" || [ -s "$FM_WAKE_QUEUE" ] || exit 0
-  ensure_rewaker "$session" "$pane" "$lock_pid"
+  channel_write "$session" "$pane" "$lock_pid" "$delivered" || {
+    arm_refusal vibe-rewake-channel-write \
+      "the delivery channel record state/.vibe-rewake-channel could not be written, so a wake cannot reach session $session"
+    exit 0
+  }
+  ensure_rewaker "$session" "$pane" "$lock_pid" || {
+    arm_refusal vibe-rewake-start \
+      "the background supervision process did not start for session $session, so nothing classifies this home's events"
+    exit 0
+  }
   exit 0
 }
 

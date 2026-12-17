@@ -47,6 +47,7 @@ test_install_preserves_the_captains_hooks() {
   assert_contains "$(cat "$home/.vibe/hooks.toml")" 'name = "firstmate-vibe-turn-end"' "the turn-end notification hook must be registered"
   assert_contains "$(cat "$home/.vibe/hooks.toml")" 'match = "re:turn_completed|turn_failed"' "the turn-end hook must match only turn completion and failure"
   assert_contains "$(cat "$home/.vibe/hooks.toml")" 'name = "firstmate-vibe-session-end"' "the session_end hook must be registered"
+  assert_contains "$(cat "$home/.vibe/hooks.toml")" 'name = "firstmate-vibe-session-start"' "the session_start hook must be registered so a reboot needs no turn to end"
   assert_contains "$(cat "$home/.vibe/hooks.toml")" '# BEGIN FIRSTMATE VIBE HOOKS' "the region must be marked"
   python3 -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],"rb"))' "$home/.vibe/hooks.toml" \
     || fail "the installed hooks.toml must stay valid TOML"
@@ -155,8 +156,10 @@ test_receiver_arms_only_for_a_firstmate_home() {
 
   payload='{"hook_event_name":"session_start","session_id":"s-1","cwd":"'"$home"'","source":"startup"}'
   run_receiver "$home" "$payload" || fail "the receiver must always exit 0"
-  assert_absent "$home/calls/log" "session_start is not a turn boundary and must record nothing"
+  assert_equals "$home|arm s-1 session_start" "$(tail -n 1 "$home/calls/log")" \
+    "a session start must arm supervision without waiting for a turn to end"
 
+  : >"$home/calls/log"
   payload='{"hook_event_name":"notification","session_id":"s-1","cwd":"'"$home"'","notification_type":"turn_completed"}'
   run_receiver "$home" "$payload" || fail "the receiver must always exit 0"
   assert_equals "$home|arm s-1 turn_completed" "$(cat "$home/calls/log")" \
