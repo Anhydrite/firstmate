@@ -7965,6 +7965,10 @@ EFFORTFLAG=$(effort_flag_for_harness "$HARNESS" "$EFFORT" "$MODEL" "$OPENCODE_MA
 # started. bin/fm-control-lib.sh's fm_control_relaunch_effort_flag owns which
 # harnesses do; Vibe is one, and its resume reference is read in this file.
 EFFORTFLAG=$(fm_control_relaunch_effort_flag "$HARNESS" "${VIBE_RESUME_ID:-}" "$EFFORTFLAG")
+# The model flag is dropped on a Vibe resume for the same reason: the engine
+# refuses --model with --resume, and a refused launch leaves the replacement
+# never started. bin/fm-control-lib.sh's fm_control_relaunch_model_flag owns it.
+MODELFLAG=$(fm_control_relaunch_model_flag "$HARNESS" "${VIBE_RESUME_ID:-}" "$MODELFLAG")
 LAUNCH=${LAUNCH//__MODELFLAG__/$MODELFLAG}
 LAUNCH=${LAUNCH//__EFFORTFLAG__/$EFFORTFLAG}
 # Relaunch session continuity. Computed here, where the adopted endpoint (T) is

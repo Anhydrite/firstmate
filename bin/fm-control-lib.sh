@@ -385,6 +385,20 @@ fm_control_relaunch_effort_flag() {  # <harness> <resume-in-play> <effort-flag-t
   printf '%s' "${3-}"
 }
 
+fm_control_relaunch_model_flag() {  # <harness> <resume-in-play> <model-flag-text>
+  case "${1-}" in
+    vibe)
+      # The resume form is `--resume <session-id>`, which Vibe refuses to
+      # combine with --model ("--model only applies to a new session"); the
+      # flag is dropped rather than dropping the session, and the resumed
+      # session keeps the model it was started with. A refused launch would
+      # leave the replacement never started.
+      [ -z "${2-}" ] || return 0
+      ;;
+  esac
+  printf '%s' "${3-}"
+}
+
 # Claude session continuity for a Rex relaunch. A Rex Server stop kills the
 # worker but restores its block, so the replacement can `claude --resume` the
 # conversation if the task record holds the session id Claude itself wrote to

@@ -556,7 +556,7 @@ test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session() {
   local dir out rc literal
   dir=$(new_case vibe-resume rl60)
   add_ship_task "$dir" rl60 vibe
-  sed -i.bak 's/^effort=.*/effort=high/' "$dir/home/state/rl60.meta"
+  sed -i.bak 's/^effort=.*/effort=high/; s/^model=.*/model=mistral-vibe-cli-latest/' "$dir/home/state/rl60.meta"
   printf 'zsh' > "$dir/fake/command"
   printf 'vibe' > "$dir/fake/becomes"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
@@ -574,7 +574,10 @@ test_vibe_relaunch_drops_the_effort_flag_when_it_resumes_a_session() {
   case "$literal" in
     *--thinking*) fail "the relaunch passed --thinking alongside --resume, which vibe refuses: $literal" ;;
   esac
-  pass "fm-control relaunch: a resumed vibe relaunch drops the effort flag"
+  case "$literal" in
+    *--model*) fail "the relaunch passed --model alongside --resume, which vibe refuses ('--model only applies to a new session'): $literal" ;;
+  esac
+  pass "fm-control relaunch: a resumed vibe relaunch drops the effort and model flags"
 }
 
 # A fresh vibe launch still carries the effort level: only the resume
@@ -583,7 +586,7 @@ test_vibe_relaunch_without_a_session_keeps_the_effort_flag() {
   local dir out rc literal
   dir=$(new_case vibe-fresh rl61)
   add_ship_task "$dir" rl61 vibe
-  sed -i.bak 's/^effort=.*/effort=high/' "$dir/home/state/rl61.meta"
+  sed -i.bak 's/^effort=.*/effort=high/; s/^model=.*/model=mistral-vibe-cli-latest/' "$dir/home/state/rl61.meta"
   printf 'zsh' > "$dir/fake/command"
   printf 'vibe' > "$dir/fake/becomes"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/fakebin/vibe"
@@ -595,6 +598,10 @@ test_vibe_relaunch_without_a_session_keeps_the_effort_flag() {
   case "$literal" in
     *"--thinking 'high'"*) ;;
     *) fail "a fresh vibe launch lost its effort level: $literal" ;;
+  esac
+  case "$literal" in
+    *"--model 'mistral-vibe-cli-latest'"*) ;;
+    *) fail "a fresh vibe launch lost its model pin: $literal" ;;
   esac
   case "$literal" in
     *'--resume '*) fail "a relaunch with no recorded session must not resume one: $literal" ;;
