@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker model pin](#worker-model-pin-configworker-model), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -2127,6 +2127,52 @@ The refusal names the first matching command, so the author can tell a brief tha
 A refused spawn writes no task record, so the brief can be regenerated and the spawn repeated.
 The flag is read only for ship and scout spawns, secondmate charters never take it, and it is not inherited by secondmate homes.
 [`herdr-backend.md`](herdr-backend.md) owns the lab isolation contract itself; `bin/fm-spawn.sh`'s header owns the exact matching rule.
+
+## Worker model pin (config/worker-model)
+
+The optional local, gitignored `config/worker-model` pins the model every worker this home launches runs on, so the fleet does not follow the operator's own global model setting.
+Without it, Vibe workers inherit the owner's `active_model` from the shared Vibe config: changing your own session's model silently changes every worker the fleet starts.
+
+### Format and precedence
+
+The file holds one model alias on one line, spelled the way the selected harness spells a `--model` value.
+Blank lines and lines beginning with `#` are ignored; an absent file is no pin.
+A present file that is unreadable, that names no model, names two, or carries whitespace is a configuration error: the launch refuses and names the file rather than silently launching on the operator's model.
+
+The pin is applied at dispatch and at relaunch alike, after an explicit `--model` (including one a dispatch profile selected) and after a secondmate's own `config/secondmate-harness` model token.
+Those already chose a model and win; a raw launch command builds its own line and is never rewritten.
+The resolved model is recorded on the task, so a relaunch of a pinned worker relaunches under the pin even when the pin file is later removed.
+`bin/fm-worker-model-lib.sh` owns the read rule, and `bin/fm-spawn.sh` applies it.
+
+### Relaunch and session continuity
+
+Vibe refuses `--model` on a resumed session (`Error: --model only applies to a new session`, measured on vibe 3.2.2) and keeps the model a resumed session recorded.
+A relaunch that must apply a model therefore starts a new session under that model instead of resuming the previous one: the combination Vibe rejects would start no agent at all while the task's work stayed preserved, which reads exactly like a worker that went silent.
+A relaunch with no model in play resumes the session as before.
+The replacement reads the brief and the appended progress note either way, so nothing about the task itself depends on the conversation.
+
+### Provider credentials and the pre-launch check
+
+A worker is unattended, so a model whose provider credential is missing does not fail loudly: Vibe opens its sign-in screen and the worker never starts its brief.
+Before any pane command exists, a Vibe launch resolves the model's provider from the Vibe config and refuses when that provider's credential is absent, naming the model, the provider, and the missing credential.
+
+The check reads the same sources Vibe's own key resolution reads from outside the process: this launch's environment, then the Vibe home's own `.env` file (`$VIBE_HOME/.env`, mirrored into the worker's private home by `bin/fm-vibe-worker-home.sh`).
+That is why a provider key is usually already present for a Vibe worker even though the worker's environment is otherwise sanitized: Vibe installs keep `OPENCODE_API_KEY` in `$VIBE_HOME/.env` rather than in the ambient environment, and `config/launch-env-allowlist` filtering does not remove it.
+The Mistral backend instead accepts its stored sign-in, the OIDC token store the worker home keeps as a real file.
+
+Limits worth knowing:
+
+- A credential held only in a keyring is reported as missing, because firstmate cannot prove it resolves; the refusal names the two sources it could check.
+- A model whose provider firstmate cannot determine, because the Vibe config declares no provider for it, is launched unvalidated rather than refused.
+- The check establishes that a credential is supplied, not that it is valid; a revoked key still surfaces at the provider.
+
+`bin/fm-vibe-model-check.sh` is the entry point, `bin/fm-worker-model-lib.sh` owns the resolution, and the evidence is in [`docs/verification/vibe.md`](verification/vibe.md#worker-model-pin-and-provider-credentials).
+
+### Example
+
+```text
+mistral-vibe-cli-latest
+```
 
 ## Worker launch environment (config/launch-env-allowlist)
 

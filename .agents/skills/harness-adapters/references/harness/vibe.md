@@ -38,10 +38,20 @@ env -u CLAUDECODE ... VIBE_HOME=<worker home> VIBE_ENABLE_UPDATE_CHECKS=false \
   takes the shared `low|medium|high|xhigh|max` vocabulary (vibe also accepts
   `off` and per-model levels).
 - Leading the launch with `--resume <session-id>` continues the session that id
-  names, and vibe refuses `--thinking` in that same command (measured on 3.2.0).
-  A relaunch that resumes this session's exit hint therefore drops the effort
-  level rather than emitting a launch line the engine rejects
-  (`bin/fm-control-lib.sh`'s `fm_control_relaunch_effort_flag`).
+  names, and vibe refuses both `--thinking` and `--model` in that same command
+  (measured on 3.2.0 and 3.2.2; `--model` answers "Error: --model only applies
+  to a new session"). A relaunch that resumes this session's exit hint therefore
+  drops the effort level (`bin/fm-control-lib.sh`'s
+  `fm_control_relaunch_effort_flag`), and one that must apply a model, from
+  `--model` or `config/worker-model`, drops the resume and starts a new session
+  instead (`fm_control_relaunch_model_needs_new_session`). A resumed session
+  keeps the model it recorded, so nothing else can apply one after the fact.
+- A model's provider credential must exist before the launch: an unattended
+  worker whose provider key is absent parks on vibe's sign-in screen instead of
+  running its brief, so `bin/fm-spawn.sh` runs
+  `bin/fm-vibe-model-check.sh` and refuses with the model, provider, and
+  missing credential named (`bin/fm-worker-model-lib.sh` owns the resolution;
+  `docs/verification/vibe.md` owns the evidence).
 - `VIBE_HOME` points at the dedicated worker home
   `bin/fm-vibe-worker-home.sh` materializes under `state/vibe-worker-home`; it
   is what keeps the startup update offer out of a launch (see below), and it
