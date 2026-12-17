@@ -220,6 +220,9 @@ source = "uv"
 last_shown_at = 5
 TOML
   printf '%s\n' '{"enableUpdateChecks":true,"theme":"auto"}' > "$owner/ui_startup_config.json"
+  printf '%s\n' '{"version":1,"entries":{"cli-oidc:v1:tokens":"owner-tokens"}}' > "$owner/oidc_tokens.json"
+  : > "$owner/.oidc_tokens.json.lock"
+  : > "$owner/.oidc_tokens.json.refresh.lock"
   owner_before=$(cksum "$owner/cache.toml" "$owner/ui_startup_config.json")
 
   out=$(VIBE_HOME="$owner" "$helper" "$profile") \
@@ -248,6 +251,32 @@ PY
   assert_equals 'MISTRAL_API_KEY=placeholder' "$(cat "$profile/.env")" \
     "the owner's credentials are not readable through the worker home"
   [ -d "$profile/logs/session" ] || fail "session journals are not shared, so --resume cannot find a worker's session"
+
+  # The OIDC token store and its read/write lock must be real files: vibe reads
+  # both with O_NOFOLLOW and refuses a symlink, which parked every worker launch
+  # on the sign-in screen. The refresh lock stays a shared link.
+  [ -f "$profile/oidc_tokens.json" ] && [ ! -L "$profile/oidc_tokens.json" ] \
+    || fail "the OIDC token store is not a real file in the worker home"
+  assert_equals "$(cat "$owner/oidc_tokens.json")" "$(cat "$profile/oidc_tokens.json")" \
+    "the OIDC token store was not copied into the worker home"
+  [ -f "$profile/.oidc_tokens.json.lock" ] && [ ! -L "$profile/.oidc_tokens.json.lock" ] \
+    || fail "the OIDC token store lock is not a real file in the worker home"
+  [ -L "$profile/.oidc_tokens.json.refresh.lock" ] \
+    || fail "the OIDC refresh lock is no longer shared with the owner's home"
+
+  # Newest-wins sync in both directions on the next launch.
+  sleep 1
+  printf '%s\n' '{"version":1,"entries":{"cli-oidc:v1:tokens":"owner-newer"}}' > "$owner/oidc_tokens.json"
+  VIBE_HOME="$owner" "$helper" "$profile" >/dev/null \
+    || fail "the helper failed on the owner-newer resync"
+  assert_equals "$(cat "$owner/oidc_tokens.json")" "$(cat "$profile/oidc_tokens.json")" \
+    "a newer owner token store did not propagate into the worker home"
+  sleep 1
+  printf '%s\n' '{"version":1,"entries":{"cli-oidc:v1:tokens":"profile-newer"}}' > "$profile/oidc_tokens.json"
+  VIBE_HOME="$owner" "$helper" "$profile" >/dev/null \
+    || fail "the helper failed on the profile-newer resync"
+  assert_equals "$(cat "$profile/oidc_tokens.json")" "$(cat "$owner/oidc_tokens.json")" \
+    "a token refresh in the worker home did not propagate back to the owner's home"
   assert_equals "$owner_before" "$(cksum "$owner/cache.toml" "$owner/ui_startup_config.json")" \
     "preparing the worker home modified the owner's own Vibe home"
 

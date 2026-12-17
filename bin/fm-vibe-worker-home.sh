@@ -42,7 +42,28 @@
 # Every step is idempotent: a relaunch reuses the profile, a source entry that
 # appears later gets linked on the next call, and a profile file that Vibe already
 # wrote is left alone except for the update-state the profile exists to control.
-# Nothing is ever written inside the source home.
+# Nothing is ever written inside the source home, with one exception: the OIDC
+# token store below, where a refresh that happened in the profile is copied back
+# so the owner's next launch does not start from a stale token.
+#
+# Why oidc_tokens.json is copied instead of linked. Vibe reads its OIDC token
+# store with O_NOFOLLOW and refuses a symlink outright ("Token store file must
+# not be a symlink", vibe/utils/token_store.py, measured on vibe 3.2.2). Through
+# a linked store every worker launch failed authentication and parked on the
+# sign-in screen with "Missing MISTRAL_API_KEY environment variable for mistral
+# provider", because the OIDC session could not be read and no API key exists.
+# The profile therefore owns a real mode-0600 copy, synchronized newest-wins
+# with the owner's on every call: a token refresh in either home propagates to
+# the other at the next launch. Its read/write lock (.oidc_tokens.json.lock) is
+# opened by the filelock package with O_NOFOLLOW too, so the profile owns a real
+# lock file as well - correct anyway, since the token copies are per-home. The
+# refresh lock (.oidc_tokens.json.refresh.lock) stays a shared link on purpose:
+# it is taken through vibe's own exclusive_file_lock, which follows links, so
+# refreshes remain serialized across both homes. Residual risk, documented
+# rather than hidden: between two launches the two token copies can diverge,
+# and if the issuer revokes a rotated refresh token the home that did not
+# refresh can fail its own next refresh; shortest fix is another launch, which
+# re-syncs.
 set -euo pipefail
 
 prog=$(basename "$0")
@@ -78,7 +99,7 @@ if [ -d "$source_home" ]; then
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     name=$(basename "$entry")
     case $name in
-      cache.toml | ui_startup_config.json) continue ;;
+      cache.toml | ui_startup_config.json | oidc_tokens.json | .oidc_tokens.json.lock) continue ;;
     esac
     link=$dest/$name
     if [ -L "$link" ]; then
@@ -147,6 +168,34 @@ else
   # no pending offer cached above there is nothing for a rebuilt snapshot to
   # prompt about.
   rm -f "$startup_file"
+fi
+
+# oidc_tokens.json: a real copy, never a link (see the header). Newest-wins
+# sync in both directions; cp -p keeps mtimes comparable across calls.
+token_file=$dest/oidc_tokens.json
+owner_token=$source_home/oidc_tokens.json
+if [ -L "$token_file" ]; then
+  rm -f "$token_file"
+fi
+if [ -f "$owner_token" ]; then
+  if [ ! -f "$token_file" ] || [ "$owner_token" -nt "$token_file" ]; then
+    cp -p "$owner_token" "$token_file" || die "cannot copy the OIDC token store into '$token_file'"
+    chmod 600 "$token_file" 2>/dev/null || true
+  elif [ "$token_file" -nt "$owner_token" ]; then
+    cp -p "$token_file" "$owner_token" || die "cannot copy the refreshed OIDC token store back to '$owner_token'"
+    chmod 600 "$owner_token" 2>/dev/null || true
+  fi
+fi
+
+# .oidc_tokens.json.lock: the filelock package opens it with O_NOFOLLOW, so the
+# profile owns a real one too (see the header). The refresh lock stays linked.
+token_lock=$dest/.oidc_tokens.json.lock
+if [ -L "$token_lock" ]; then
+  rm -f "$token_lock"
+fi
+if [ ! -e "$token_lock" ]; then
+  : >"$token_lock" || die "cannot create '$token_lock'"
+  chmod 600 "$token_lock" 2>/dev/null || true
 fi
 
 printf '%s\n' "$dest"
