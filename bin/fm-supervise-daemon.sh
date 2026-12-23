@@ -1720,6 +1720,7 @@ window_for_task() {  # <task-key> [state]
 #     composer and reports the guard as empty.
 inject_msg() {  # <message> [state] [exact] [request-id]
   local msg=$1 state target backend retries sleep_s verdict composer reason encoded bytes errf err='' body exact=${3:-} request_id=${4:-}
+  local -x FM_COMPOSER_HARNESS
   state="${2:-$(_state_root)}"
   # (1) Presence-gate: inject ONLY when afk is active. When afk is off, the
   # daemon self-handles and stays quiet; firstmate drives the normal always-on
@@ -1747,6 +1748,10 @@ inject_msg() {  # <message> [state] [exact] [request-id]
   # its backend. Falls back to tmux when unset (sourced/test contexts that never
   # ran fm_super_main's startup discovery), matching this function's default.
   backend="${FM_SUPERVISOR_BACKEND:-tmux}"
+  # The composer classifier needs the primary's identity as well as the busy
+  # guard: Vibe's bare `>` is an agent prompt only in that context. Keep it
+  # exported through submit so the acknowledgement reads the same composer.
+  FM_COMPOSER_HARNESS=$(fm_daemon_primary_harness)
   fm_backend_target_exists "$backend" "$target" \
     || { INJECT_LAST_FAILURE="supervisor target $target not found on $backend"; return 1; }
   # (3) Busy-guard: never inject into an in-use supervisor endpoint.
