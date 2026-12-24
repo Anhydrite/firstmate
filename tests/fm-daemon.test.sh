@@ -3746,7 +3746,9 @@ test_pane_is_busy_t3code_trusts_native_verdict_without_capture() {
   dir=$(make_supercase primary-t3code-busy)
   (
     fm_backend_source t3code || fail "could not source the t3code adapter"
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_capture() { : > "$dir/capture-called"; }
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_t3code_probe() {
       [ "$1" = thread-captain ] || : > "$dir/unexpected-probe"
       printf '%s' "${FM_FAKE_T3_ROW:?}"
@@ -3770,7 +3772,9 @@ test_pane_is_busy_herdr_native_busy_state() {
   local dir
   dir=$(make_supercase primary-herdr-busy)
   (
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_busy_state() { [ "$1" = herdr ] && [ "$2" = "default:w1:p2" ] || fail "unexpected busy_state args: $1 $2"; printf 'busy'; }
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_capture() { fail "capture should not be consulted when busy_state is conclusive"; }
     FM_STATE_OVERRIDE="$dir/state" FM_DAEMON_PRIMARY_HARNESS=claude pane_is_busy "default:w1:p2" herdr \
       || fail "pane_is_busy should report busy from herdr's native busy_state"
@@ -3780,7 +3784,9 @@ test_pane_is_busy_herdr_native_busy_state() {
 
 test_primary_busy_guard_is_harness_scoped() {
   (
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_busy_state() { printf 'unknown'; }
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_capture() { printf 'esc interrupt\n'; }
     if FM_DAEMON_PRIMARY_HARNESS=claude pane_is_busy "default:w1:p2" herdr; then
       fail "OpenCode's rendered signature must not classify a Claude primary busy"
@@ -3929,6 +3935,86 @@ test_inject_msg_defers_on_unrecognized_composer_state() {
     fi
   ) || fail "unrecognized composer-state inject_msg subshell failed"
   pass "inject_msg: unrecognized composer states defer by default"
+}
+
+test_inject_msg_propagates_primary_harness_to_vibe_composer() {
+  local dir state fakebin sent capture
+  dir=$(make_supercase inject-vibe-primary)
+  state="$dir/state"; fakebin="$dir/fakebin"; sent="$dir/sent.log"; capture="$dir/pane.txt"
+  : > "$sent"
+  printf 'transcript\n> \n' > "$capture"
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+set -u
+CAPTURE=${FM_FAKE_TMUX_CAPTURE:?}
+case "${1:-}" in
+  display-message)
+    for a in "$@"; do
+      case "$a" in
+        *cursor_y*) printf '1\n'; exit 0 ;;
+        *pane_tty*) printf '\n'; exit 0 ;;
+        *pane_current_command*) printf 'vibe-rs\n'; exit 0 ;;
+      esac
+    done
+    printf 'fakepane\n'
+    exit 0 ;;
+  capture-pane) cat "$CAPTURE"; exit 0 ;;
+  send-keys)
+    shift
+    literal=0; text=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -t) shift ;;
+        -l) literal=1 ;;
+        Enter)
+          printf '[ENTER]\n' >> "${FM_FAKE_TMUX_SENT:-/dev/null}"
+          printf 'transcript\n> \n' > "$CAPTURE"
+          ;;
+        *) [ "$literal" = 1 ] && text=$1 ;;
+      esac
+      shift
+    done
+    if [ "$literal" = 1 ]; then
+      printf '%s\n' "$text" >> "${FM_FAKE_TMUX_SENT:-/dev/null}"
+      printf 'transcript\n> %s\n' "$text" > "$CAPTURE"
+    fi
+    exit 0 ;;
+esac
+exit 1
+SH
+  chmod +x "$fakebin/tmux"
+  afk_enter "$state"
+  (
+    fm_backend_target_exists() { return 0; }
+    pane_is_busy() { return 1; }
+    LOG="$dir/daemon.log" PATH="$fakebin:$PATH" FM_FAKE_TMUX_CAPTURE="$capture" FM_FAKE_TMUX_SENT="$sent" \
+      FM_STATE_OVERRIDE="$state" FM_DAEMON_PRIMARY_HARNESS=vibe \
+      FM_SUPERVISOR_BACKEND=tmux FM_SUPERVISOR_TARGET=fakepane FM_INJECT_CONFIRM_SLEEP=0.01 \
+      inject_msg "needs-decision: choose A" "$state" \
+      || fail "a Vibe primary's empty bare-> composer was not injectable: $(cat "$dir/daemon.log" 2>/dev/null)"
+  ) || fail "Vibe inject subshell failed"
+  [ "$(grep -cv '^\[ENTER\]$' "$sent")" -eq 1 ] || fail "Vibe digest was not typed exactly once: $(cat "$sent")"
+  [ "$(grep -c '^\[ENTER\]$' "$sent")" -eq 1 ] || fail "Vibe digest was not submitted exactly once: $(cat "$sent")"
+  delivered_digest "$sent" | grep -F 'needs-decision: choose A' >/dev/null \
+    || fail "Vibe supervisor did not receive the escalation: $(cat "$sent")"
+
+  dir=$(make_supercase inject-vibe-shape-on-shell)
+  state="$dir/state"; fakebin="$dir/fakebin"; sent="$dir/sent.log"; capture="$dir/pane.txt"
+  : > "$sent"
+  printf 'transcript\n> \n' > "$capture"
+  cp "$TMP_ROOT/inject-vibe-primary/fakebin/tmux" "$fakebin/tmux"
+  afk_enter "$state"
+  (
+    fm_backend_target_exists() { return 0; }
+    pane_is_busy() { return 1; }
+    if LOG="$dir/daemon.log" PATH="$fakebin:$PATH" FM_FAKE_TMUX_CAPTURE="$capture" FM_FAKE_TMUX_SENT="$sent" \
+      FM_STATE_OVERRIDE="$state" FM_DAEMON_PRIMARY_HARNESS=claude \
+      FM_SUPERVISOR_BACKEND=tmux FM_SUPERVISOR_TARGET=fakepane inject_msg "must not run" "$state"; then
+      fail "the Vibe-only bare-> exception opened a non-Vibe shell to injection"
+    fi
+  ) || fail "non-Vibe shell safety subshell failed"
+  [ ! -s "$sent" ] || fail "a non-Vibe shell received typed input: $(cat "$sent")"
+  pass "inject_msg scopes the primary harness through guard and submit: Vibe delivers, a shell stays closed"
 }
 
 if [ -n "${FM_TEST_ONLY:-}" ]; then
@@ -4100,6 +4186,7 @@ test_inject_msg_herdr_pane_gone_defers
 test_inject_msg_herdr_submits_through_backend_dispatch
 test_inject_msg_defers_on_dead_shell_unknown
 test_inject_msg_defers_on_unrecognized_composer_state
+test_inject_msg_propagates_primary_harness_to_vibe_composer
 
 # The Claude background-task exit picker names itself on the stale reason.
 # Away mode self-handles the first sight, so the name has to be saved and

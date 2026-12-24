@@ -70,9 +70,8 @@ env -u CLAUDECODE ... VIBE_HOME=<worker home> VIBE_ENABLE_UPDATE_CHECKS=false \
 
 - Idle composer: a bare `>` row with the mode footer row below it
   (`picovibe · accept edits` / `picovibe · auto approve`) and a status row
-  carrying the project path, model, `usage`, and `ctx`. The composer read for an
-  idle vibe pane is typically `unknown`, the same bare-glyph limitation agy has;
-  delivery therefore depends on the live-turn footer below.
+  carrying the project path, model, `usage`, and `ctx`.
+  The same bare `>` row reads `empty` when the caller names the recorded harness through `FM_COMPOSER_HARNESS=vibe`, as `bin/fm-send.sh`, `bin/fm-control.sh`, and the away-mode daemon's escalation guard and submit do, while a harness-less read stays `unknown` under the dead-shell rule like agy's bare `>`.
 - Busy: one live-turn row carries the interrupt chord, `⣾ Generating… (8s
   Esc/Ctrl+C to interrupt)` while the model streams and `⠹ Running command… (0s
   Esc/Ctrl+C to interrupt)` while a tool call runs. `Esc/Ctrl+C to interrupt` is

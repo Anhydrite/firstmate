@@ -161,10 +161,8 @@ busy (streaming):     ⣾ Generating… (8s Esc/Ctrl+C to interrupt)
 
 - A steer sent by `bin/fm-send.sh` with `harness=vibe` landed and the worker
   answered it (measured: the reply `delivered-ok` appeared in the pane).
-- The composer read of an idle vibe pane is `unknown` (bare `>` row, same
-  bare-glyph limitation agy has); the busy footer above is therefore the
-  delivery acknowledgement, and it is registered as
-  `FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT`.
+- A harness-less composer read of an idle vibe pane is `unknown` (bare `>` row, same bare-glyph limitation agy has), while a read that names `vibe` through `FM_COMPOSER_HARNESS` recognizes the row as `empty`; `bin/fm-send.sh`, `bin/fm-control.sh`, and the away-mode daemon's escalation guard and submit pass that harness identity, and `tests/fm-daemon.test.sh` pins the daemon propagation.
+- The busy footer above remains the harness-scoped delivery signal registered as `FM_DELIVERY_VIBE_BUSY_REGEX_DEFAULT`.
 - One `Escape` cancelled a running `sleep 30` turn and left an idle composer with
   no repollution; the typed `/exit` command closed the TUI and exited the pane's
   shell.

@@ -35,7 +35,9 @@ extract() { # <function-name>
   sed -n "/^$1() {/,/^}/p" "$SPAWN_SRC"
 }
 
+# shellcheck disable=SC2034 # Read by the functions extracted from bin/fm-spawn.sh below.
 BACKEND=tmux
+# shellcheck disable=SC2034 # Read by the functions extracted from bin/fm-spawn.sh below.
 SPAWN_SHELL_PREFIX=
 STATE_DIR="$TMP_ROOT/state"
 mkdir -p "$STATE_DIR"
@@ -136,14 +138,18 @@ test_helpers_are_extractable() {
 }
 
 test_call_sites_use_the_readiness_gated_senders() {
+  # shellcheck disable=SC2016 # Literal source pattern; $ must not expand here.
   assert_grep 'spawn_send_setup_line "$WT_TARGET" "treehouse --root' "$SPAWN_SRC" \
     "worktree acquisition does not wait for the pane shell to be ready"
   assert_grep "spawn_send_setup_line \"\$WT_TARGET\" 'treehouse get'" "$SPAWN_SRC" \
     "worktree acquisition does not wait for the pane shell to be ready"
+  # shellcheck disable=SC2016 # Literal source pattern; $ must not expand here.
   assert_grep 'spawn_send_launch_line "$T"' "$SPAWN_SRC" \
     "the launch line is not delivered through the landing-proved sender"
+  # shellcheck disable=SC2016 # Literal source pattern; $ must not expand here.
   assert_grep 'spawn_send_setup_line "$T" "export GOTMPDIR' "$SPAWN_SRC" \
     "the pre-launch exports still race the pane shell's startup"
+  # shellcheck disable=SC2016 # Literal source pattern; $ must not expand here.
   assert_grep 'spawn_send_setup_line "$T" "export FM_HOME' "$SPAWN_SRC" \
     "the pre-launch exports still race the pane shell's startup"
   pass "fm-spawn: acquisition, exports, and the launch line all wait for readiness"

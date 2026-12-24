@@ -496,7 +496,7 @@ crew_codex_resumed_after_done() {
 emit_finished_terminal() {  # <busy-verdict> [extra-detail]
   local verb
   verb=$(crew_finished_terminal "$LOG" "$KIND" "$1")
-  if [ "$verb" = done ] && [ "$1" = "unknown codex-unverified" ]; then
+  if [ "$verb" = "done" ] && [ "$1" = "unknown codex-unverified" ]; then
     if ! fm_dod_should_gate_ship_done "$KIND" "$(meta_value mode)" "$LOG_LINE" \
       || crew_codex_resumed_after_done; then
       return 1
@@ -917,22 +917,6 @@ log_claims_pipeline_unreachable() {  # <line>
     *daemon*|*timeout*|*"timed out"*|*unreachab*) return 0 ;;
   esac
   return 1
-}
-
-# Rows of the `active_steps[N]{...}:` table in the captured run output
-# ($RUN_OUT), which the pipeline emits only while a step is actually running or
-# fixing. Column order is deliberately not assumed: the header's own indentation
-# bounds the block, and callers below read the table as text.
-nm_active_steps_rows() {
-  printf '%s\n' "$RUN_OUT" | awk '
-    /^[[:space:]]*active_steps\[[0-9]+\]\{/ { hdr = index($0, "active_steps"); inblock = 1; next }
-    inblock {
-      if ($0 ~ /^[[:space:]]*$/) { inblock = 0; next }
-      match($0, /[^[:space:]]/)
-      if (RSTART <= hdr) { inblock = 0; next }
-      print
-    }
-  '
 }
 
 # Rows of the `steps[N]{step,status,findings,duration_ms}:` table in the
@@ -1704,7 +1688,7 @@ if [ "$HAVE_RUN" = 1 ]; then
     fi
     if [ -n "$NEWEST_STATUS" ] && [ "$NEWEST_ROW_AGREES" != 1 ]; then
       UNBOUND_DETAIL="the newest $NEWEST_STATUS ledger row on this branch cannot be bound to the $READING_DETAIL; current state not provable here$RUN_ID_FIELD"
-      if [ "$NEWEST_STATUS" = completed ] && [ "$LOG_VERB" = done ]; then
+      if [ "$NEWEST_STATUS" = completed ] && [ "$LOG_VERB" = "done" ]; then
         emit_unverified_run_step "$UNBOUND_DETAIL"
       else
         emit unknown run-step "$UNBOUND_DETAIL"
