@@ -655,6 +655,19 @@ fm_afk_launch_restore_backup() {  # <backup> <had-afk>
   return "$result"
 }
 
+fm_afk_launch_restore_pending_escalations() {  # <backup>
+  local backup=$1 artifact result=0
+  for artifact in .subsuper-escalations .subsuper-escalations.since; do
+    if [ -e "$backup/$artifact" ]; then
+      cp -p "$backup/$artifact" "$FM_AFK_LAUNCH_STATE/$artifact" || result=1
+    fi
+  done
+  if [ "$result" -ne 0 ]; then
+    fm_afk_launch_log "pending escalation restoration incomplete; backup retained at $backup"
+  fi
+  return "$result"
+}
+
 # Launch the daemon in a non-visible herdr terminal in the CAPTAIN's session
 # (so the daemon can inject into the captain pane, which lives there). A
 # dedicated background workspace (--no-focus) holds exactly one tab/pane; it
@@ -827,6 +840,9 @@ fm_afk_launch_start() {
   fi
 
   if [ "$result" -eq 0 ]; then
+    fm_afk_launch_restore_pending_escalations "$backup" || result=1
+  fi
+  if [ "$result" -eq 0 ]; then
     case "$captain_backend" in
       herdr) fm_afk_launch_create_herdr "$captain_target" "$captain_backend"; result=$? ;;
       tmux)  fm_afk_launch_create_tmux "$captain_target" "$captain_backend"; result=$? ;;
@@ -876,6 +892,9 @@ fm_afk_launch_start_native() {
     elif ! fm_afk_launch_flag_write; then
       result=1
     fi
+  fi
+  if [ "$result" -eq 0 ]; then
+    fm_afk_launch_restore_pending_escalations "$backup" || result=1
   fi
   if [ "$result" -eq 0 ]; then
     fm_afk_launch_record_write none - native || result=1

@@ -720,6 +720,51 @@ unit_failed_start_rolls_back_state() {
   rm -rf "$st"
 }
 
+unit_successful_start_preserves_pending_escalations() {
+  local st command first second
+  for command in start start-native; do
+    st=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-preserve-escalations.XXXXXX")
+    mkdir -p "$st/state"
+    printf 'first\nsecond\n' > "$st/state/.subsuper-escalations"
+    printf '1798000000\n' > "$st/state/.subsuper-escalations.since"
+    cp "$st/state/.subsuper-escalations" "$st/expected-escalations"
+    cp "$st/state/.subsuper-escalations.since" "$st/expected-since"
+    enter_posture "$st" || fail "$command: could not enter fixture posture"
+    FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_SUPERVISOR_TARGET=unused \
+      FM_SUPERVISOR_BACKEND=tmux bash -c '
+        . "$1"
+        fm_afk_launch_reconcile() { return 0; }
+        fm_afk_launch_create_tmux() { return 0; }
+        fm_afk_launch_record_write() { return 0; }
+        case "$2" in
+          start) fm_afk_launch_start ;;
+          start-native) fm_afk_launch_start_native ;;
+        esac
+      ' _ "$LAUNCH" "$command" >/dev/null 2>&1
+    first=$?
+    FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" FM_SUPERVISOR_TARGET=unused \
+      FM_SUPERVISOR_BACKEND=tmux bash -c '
+        . "$1"
+        fm_afk_launch_reconcile() { return 0; }
+        fm_afk_launch_create_tmux() { return 0; }
+        fm_afk_launch_record_write() { return 0; }
+        case "$2" in
+          start) fm_afk_launch_start ;;
+          start-native) fm_afk_launch_start_native ;;
+        esac
+      ' _ "$LAUNCH" "$command" >/dev/null 2>&1
+    second=$?
+    if [ "$first" -eq 0 ] && [ "$second" -eq 0 ] \
+      && cmp -s "$st/expected-escalations" "$st/state/.subsuper-escalations" \
+      && cmp -s "$st/expected-since" "$st/state/.subsuper-escalations.since"; then
+      pass "$command: repeated successful starts preserve pending escalations and their sidecar byte for byte"
+    else
+      fail "$command: repeated successful starts lost or changed pending delivery artifacts (rc=$first/$second)"
+    fi
+    rm -rf "$st"
+  done
+}
+
 unit_concurrent_start_serialized() {
   command -v tmux >/dev/null 2>&1 || { echo "skip: tmux not found (concurrent start)"; return 0; }
   local st cap_session cap_pane first second rec count
@@ -1028,8 +1073,8 @@ unit_native_lifecycle() {
   if FM_HOME="$st" FM_STATE_OVERRIDE="$st/state" "$LAUNCH" start-native >/dev/null 2>&1 \
     && [ "$(cut -f1 "$st/state/.afk-daemon-terminal")" = none ] \
     && [ -e "$st/state/.afk" ] \
-    && [ ! -e "$st/state/.subsuper-escalations" ]; then
-    pass "native lifecycle: launcher owns state with no terminal"
+    && [ -f "$st/state/.subsuper-escalations" ]; then
+    pass "native lifecycle: launcher owns state and preserves delivery artifacts with no terminal"
   else
     fail "native lifecycle: state preparation or no-terminal record failed"
   fi
@@ -1896,6 +1941,7 @@ e2e_rex() {
   rm -rf "$home_tmp" 2>/dev/null || true
 }
 
+unit_successful_start_preserves_pending_escalations
 unit_clear_stale
 unit_per_task_markers_session_scoped
 unit_enter_records_the_posture_in_one_step_without_a_daemon
