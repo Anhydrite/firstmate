@@ -3746,7 +3746,9 @@ test_pane_is_busy_t3code_trusts_native_verdict_without_capture() {
   dir=$(make_supercase primary-t3code-busy)
   (
     fm_backend_source t3code || fail "could not source the t3code adapter"
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_capture() { : > "$dir/capture-called"; }
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_t3code_probe() {
       [ "$1" = thread-captain ] || : > "$dir/unexpected-probe"
       printf '%s' "${FM_FAKE_T3_ROW:?}"
@@ -3770,7 +3772,9 @@ test_pane_is_busy_herdr_native_busy_state() {
   local dir
   dir=$(make_supercase primary-herdr-busy)
   (
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_busy_state() { [ "$1" = herdr ] && [ "$2" = "default:w1:p2" ] || fail "unexpected busy_state args: $1 $2"; printf 'busy'; }
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_capture() { fail "capture should not be consulted when busy_state is conclusive"; }
     FM_STATE_OVERRIDE="$dir/state" FM_DAEMON_PRIMARY_HARNESS=claude pane_is_busy "default:w1:p2" herdr \
       || fail "pane_is_busy should report busy from herdr's native busy_state"
@@ -3780,7 +3784,9 @@ test_pane_is_busy_herdr_native_busy_state() {
 
 test_primary_busy_guard_is_harness_scoped() {
   (
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_busy_state() { printf 'unknown'; }
+    # shellcheck disable=SC2329 # Invoked indirectly by the function under test.
     fm_backend_capture() { printf 'esc interrupt\n'; }
     if FM_DAEMON_PRIMARY_HARNESS=claude pane_is_busy "default:w1:p2" herdr; then
       fail "OpenCode's rendered signature must not classify a Claude primary busy"
