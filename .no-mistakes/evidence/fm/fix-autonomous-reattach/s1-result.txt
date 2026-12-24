@@ -1,0 +1,25 @@
+RESULT=PASS
+buffer_bytes=0
+--- daemon log ---
+[2026-12-23T20:22:56+0000] daemon starting (pid 602547); target=primary; target_source=FM_SUPERVISOR_TARGET; backend=tmux; backend_source=FM_SUPERVISOR_BACKEND; afk=on; inject_skip='heartbeat'; stale_escalate=240s; batch=0s
+--- daemon pane ---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

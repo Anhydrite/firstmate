@@ -1,0 +1,40 @@
+
+ ⢠⢢    ⡔⢄⠔⡄   Mistral Vibe v3.2.4
+ ⢸⢸⣀⡔⢉⠱⣃⡢⣂⡣   DeepSeek V4.1 Flash[low] · Pro
+ ⠈⠒⠒⠣⠤⠵⠤⠬⠮⠆   Type /help for more information
+
+┌─ Warnings ─────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ • The mouse wheel scrolls the terminal, not this conversation.                                                     │
+│   tmux has mouse off; add to ~/.tmux.conf:                                                                         │
+│   set -g mouse on                                                                                                  │
+│   Until then, scroll with Shift+↑↓. Ctrl+X then h hides tmux warnings.                                             │
+│ • Shift+Enter sends the prompt in tmux.                                                                            │
+│   For a new line, add to ~/.tmux.conf, then restart tmux and Vibe:                                                 │
+│   set -s extended-keys on                                                                                          │
+│   Until then, Ctrl+J starts a new line. Ctrl+X then h hides tmux warnings.                                         │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─ Release notes ────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ v3.2.4                                                                                                             │
+│                                                                                                                    │
+│ • Split config files: move providers, models, or tool rules into ~/.vibe/config.d/*.toml to keep config.toml short │
+│                                                                                                                    │
+│ Browse every release with /release-notes.                                                                          │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                               ⌕ search
+────────────────────────────────────────────────────────────────────────────────────────────── picovibe · auto approve ─
+> draft-must-survive-123
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/fm-lab.guWyrJ/proj                                                     DeepSeek V4.1 Flash[low] · ctx        0/350k

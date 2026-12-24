@@ -1,0 +1,8 @@
+RESULT=PASS
+--- retained buffer ---
+blocked [key=shell-safety]: MUST NOT BE TYPED INTO SHELL
+--- daemon log ---
+[2026-12-23T20:23:30+0000] daemon starting (pid 647064); target=primary; target_source=FM_SUPERVISOR_TARGET; backend=tmux; backend_source=FM_SUPERVISOR_BACKEND; afk=on; inject_skip='heartbeat'; stale_escalate=240s; batch=0s
+[2026-12-23T20:23:31+0000] inject deferred: supervisor composer not confirmed-empty (state=unknown: composer not proven empty or pending (unrecognized screen, or harness not idle))
+[2026-12-23T20:23:33+0000] inject deferred: supervisor composer not confirmed-empty (state=unknown: composer not proven empty or pending (unrecognized screen, or harness not idle))
+[2026-12-23T20:23:36+0000] inject deferred: supervisor composer not confirmed-empty (state=unknown: composer not proven empty or pending (unrecognized screen, or harness not idle))

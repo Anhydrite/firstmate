@@ -1,0 +1,9 @@
+RESULT=PASS
+--- retained buffer ---
+blocked [key=draft-guard]: MUST NOT OVERWRITE VIBE DRAFT
+--- daemon log ---
+[2026-12-23T20:23:54+0000] daemon starting (pid 677887); target=primary; target_source=FM_SUPERVISOR_TARGET; backend=tmux; backend_source=FM_SUPERVISOR_BACKEND; afk=on; inject_skip='heartbeat'; stale_escalate=240s; batch=0s
+[2026-12-23T20:23:56+0000] inject deferred: supervisor composer not confirmed-empty (state=pending: unsubmitted text in the composer)
+[2026-12-23T20:23:58+0000] inject deferred: supervisor composer not confirmed-empty (state=pending: unsubmitted text in the composer)
+[2026-12-23T20:23:59+0000] inject deferred: supervisor composer not confirmed-empty (state=pending: unsubmitted text in the composer)
+[2026-12-23T20:24:00+0000] inject deferred: supervisor composer not confirmed-empty (state=pending: unsubmitted text in the composer)
